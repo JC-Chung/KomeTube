@@ -232,7 +232,7 @@ namespace KomeTube.ViewModel
                 {
                     msgText = FormatMessageText(_data.addChatItemAction.item.liveChatMembershipItemRenderer.message);
                     _data.addChatItemAction.item.liveChatMembershipItemRenderer.message.simpleText = msgText;
-                    
+
                     return String.Format("{0} {1}",
                         Membership,
                         _data.addChatItemAction.item.liveChatMembershipItemRenderer.message.simpleText);
@@ -307,24 +307,6 @@ namespace KomeTube.ViewModel
                 if (_data.addChatItemAction.item.IsPaidMessage)
                 {
                     return _data.addChatItemAction.item.liveChatPaidMessageRenderer.purchaseAmountText.simpleText;
-                }
-                else
-                {
-                    return null;
-                }
-            }
-        }
-
-        /// <summary>
-        /// 取得付費金額(包含貨幣符號)，若非付費貼圖則回傳null
-        /// </summary>
-        public String PaidSticker
-        {
-            get
-            {
-                if (_data.addChatItemAction.item.IsPaidSticker)
-                {
-                    return _data.addChatItemAction.item.liveChatPaidStickerRenderer.purchaseAmountText.simpleText;
                 }
                 else
                 {
@@ -575,19 +557,6 @@ namespace KomeTube.ViewModel
             return ret;
         }
 
-//        private string FormatPrimaryText(PrimaryText primaryText)
-//        {
-//            string ret = "";
-//            for (int i = 0; i < primaryText.runs.Count; i++)
-//            {
-//                Runs r = primaryText.runs[i];
-//                ret += r.text;
-//                ret += FormatEmojiImage(r.emoji);
-//            }
-//
-//            return ret;
-//        }
-
         private string FormatContentMessage(Message msg)
         {
             string ret = "";
@@ -621,6 +590,19 @@ namespace KomeTube.ViewModel
             return ret;
         }
 
+        private string FormatPrimaryText(PrimaryText primaryText)
+        {
+            string ret = "";
+            for (int i = 0; i < primaryText.runs.Count; i++)
+            {
+                Runs r = primaryText.runs[i];
+                ret += r.text;
+                ret += FormatEmojiImage(r.emoji);
+            }
+
+            return ret;
+        }
+
         private string FormatEmojiImage(Emoji emoji)
         {
             if (emoji == null)
@@ -639,7 +621,7 @@ namespace KomeTube.ViewModel
                     int h = thumb.height;
                     string label = emoji.image.accessibility.accessibilityData.label;
 
-                    ret = $"[img title='{label}' source='{url}' width={w} height={h}]"; // 但title似乎沒有效果
+                    ret = $"[img title='{label}' source='{url}' width={w} height={h}]";
                 }
             }
             else

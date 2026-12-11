@@ -294,7 +294,7 @@ namespace KomeTube.ViewModel
                             Membership = vm.Membership,
                             GiftRedemption = vm.GiftRedemption,
                             GiftPurchase = vm.GiftPurchase,
-                            PaidStk = vm.PaidSticker
+                            ///PaidStk = vm.PaidSticker
                         };
                         cw.WriteRecord<CommentExportData>(data);
                         cw.NextRecord();

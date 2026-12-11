@@ -5,7 +5,7 @@
         xmlns:htmltxt="clr-namespace:HtmlTextBlock"
         xmlns:local="clr-namespace:KomeTube"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        Title="KomeTube"
+        Title="KomeTube (20240221)"
         Width="620"
         Height="380"
         MinWidth="620"
@@ -41,11 +41,11 @@
                 <Style TargetType="Button">
                     <Setter Property="Command" Value="{Binding CmdStart}">
                     </Setter>
-                    <Setter Property="Content" Value="開始">
+                    <Setter Property="Content" Value="開始*">
                     </Setter>
                     <Style.Triggers>
                         <DataTrigger Binding="{Binding IsStopped}" Value="False">
-                            <Setter Property="Content" Value="停止">
+                            <Setter Property="Content" Value="停止*">
                             </Setter>
                             <Setter Property="Command" Value="{Binding CmdStop}">
                             </Setter>
@@ -65,13 +65,13 @@
             <Button x:Name="BTN_Puzzle"
                     Width="75"
                     Command="{Binding CmdPuzzle}"
-                    Content="猜謎" />
+                    Content="猜謎*" />
 
             <Button x:Name="BTN_Vote"
                     Width="75"
                     Margin="10,0,0,0"
                     Command="{Binding CmdVote}"
-                    Content="投票" />
+                    Content="投票*" />
         </StackPanel>
 
         <StackPanel Margin="0,40,10,0"
@@ -82,7 +82,7 @@
                     Width="75"
                     Margin="10,0,0,0"
                     Command="{Binding CmdAssessment}"
-                    Content="評分" />
+                    Content="評分*" />
         </StackPanel>
 
         <Grid Grid.Row="1">
@@ -133,7 +133,7 @@
                     HorizontalAlignment="Right"
                     VerticalAlignment="Center"
                     Command="{Binding CmdExportComment}"
-                    Content="匯出留言">
+                    Content="匯出留言*">
             </Button>
         </Grid>
 

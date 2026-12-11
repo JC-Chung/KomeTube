@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -14,6 +15,10 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 
 using KomeTube.Kernel.YtLiveChatDataModel;
+using System.Windows.Documents;
+using static System.Net.Mime.MediaTypeNames;
+using Newtonsoft.Json.Linq;
+using System.Collections;
 
 namespace KomeTube.Kernel
 {
@@ -822,7 +827,7 @@ namespace KomeTube.Kernel
             else
                 liveChatTextMessageRenderer.message.simpleText = "";
 
-            var authorBadges = JsonHelper.TryGetValueByXPath(txtMsgRd, "authorBadges", null);
+            var authorBadges = JsonHelper.TryGetValueByXPath(txtMsgRd, "authorBadges");
             if (authorBadges != null)
             {
                 //留言者可能擁有多個徽章 (EX:管理員、會員)
@@ -867,8 +872,86 @@ namespace KomeTube.Kernel
         /// <returns>回傳留言文字。若json data內非一般文字則回傳空字串</returns>
         private string ParseText(dynamic run)
         {
-            string xPath = "text";
-            return Convert.ToString(JsonHelper.TryGetValueByXPath(run, xPath, ""));
+            dynamic navigationObj = JsonHelper.TryGetValue(run, "navigationEndpoint");
+
+            if (navigationObj != null)
+            {
+                return Convert.ToString(ParseNavigationEndpoint(navigationObj, run));
+            }
+            
+            return Convert.ToString(JsonHelper.TryGetValueByXPath(run, "text", ""));
+        }
+
+        /// <summary>
+        /// 解析被省略的連結
+        /// </summary>
+        /// <param name="run">json data</param>
+        /// <returns>回傳留言文字。若json data內非一般文字則回傳空字串</returns>
+        private string ParseYouTubeLink(string url)
+        {
+            string[] redirects = {"redirect", "https://www.youtube.com/redirect"};
+            if (redirects.Any(prefix => url.StartsWith(prefix)))
+            {
+                NameValueCollection queryParameters = ParseQueryString(url);
+                // 獲取 'q' 參數的值
+                string qValue = queryParameters.Get("q") ?? string.Empty;
+                return qValue;
+            }
+            else
+            {
+                if (url.StartsWith("//"))
+                {
+                    return "https:" + url;
+                }
+                else
+                {
+                    if (url.StartsWith("/"))
+                    {
+                        return "https://www.youtube.com" + url;
+                    }
+                    else
+                    {
+                        return url;
+                    }
+                }
+            }
+        }
+
+        private static NameValueCollection ParseQueryString(string text)
+        {
+            NameValueCollection queryParameters = new NameValueCollection();
+            string queryString = new Uri(text).Query;
+            string[] pairs = queryString.Split(new char[] { '&', '?' });
+            foreach (string pair in pairs)
+            {
+                string[] keyValue = pair.Split(new char[] { '=' }, 2);
+                if (keyValue.Length == 2)
+                {
+                    string key = Uri.UnescapeDataString(keyValue[0]);
+                    string value = Uri.UnescapeDataString(keyValue[1]);
+                    queryParameters.Add(key, value);
+                }
+            }
+            return queryParameters;
+        }
+
+        /// <summary>
+        /// 解析被省略的連結
+        /// </summary>
+        /// <param name="run">json data</param>
+        /// <returns>回傳留言文字。若json data內非一般文字則回傳空字串</returns>
+        private string ParseNavigationEndpoint(dynamic navigationObj, dynamic run)
+        {
+            try
+            {
+                string redirect_url = JsonHelper.TryGetValueByXPath(navigationObj, "commandMetadata.webCommandMetadata.url", "");
+                return Convert.ToString(ParseYouTubeLink(redirect_url));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(ex.Message);
+                return Convert.ToString(JsonHelper.TryGetValueByXPath(run, "text", ""));
+            }
         }
 
         /// <summary>

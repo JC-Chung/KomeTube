@@ -64,14 +64,30 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
         public bool isCustomEmoji { get; set; }
     }
 
+    public class NavigationEndpoint
+    {
+        public NavigationEndpoint()
+        {
+            this.commandMetadata = new CommandMetadata();
+            this.urlEndpoint = new UrlEndpoint();
+        }
+
+        public string clickTrackingParams { get; set; }
+        public CommandMetadata commandMetadata { get; set; }
+        public UrlEndpoint urlEndpoint { get; set; }
+    }
+
     public class Runs
     {
         public Runs()
         {
+            this.navigationEndpoint = new NavigationEndpoint();
             this.emoji = new Emoji();
         }
 
         public string text { get; set; }
+
+        public NavigationEndpoint navigationEndpoint { get; set; }
 
         public Emoji emoji { get; set; }
     }
@@ -97,14 +113,6 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
         public String tooltip { get; set; }
     }
 
-//    與 Thumbnails 相同，所以刪除了，並把 AuthorPhoto 的改為 Thumbnails
-//    public class Thumbnail
-//    {
-//        public string url { get; set; }
-//        public int width { get; set; }
-//        public int height { get; set; }
-//    }
-
     public class AuthorPhoto
     {
         public AuthorPhoto()
@@ -129,6 +137,9 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
     public class WebCommandMetadata
     {
         public bool ignoreNavigation { get; set; }
+        public string url { get; set; }
+        public string webPageType { get; set; }
+        public int rootVe {  get; set; }
     }
 
     public class CommandMetadata
@@ -157,6 +168,13 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
         public string clickTrackingParams { get; set; }
         public CommandMetadata commandMetadata { get; set; }
         public LiveChatItemContextMenuEndpoint liveChatItemContextMenuEndpoint { get; set; }
+    }
+
+    public class UrlEndpoint
+    {
+        public string url { get; set; }
+        public string target { get; set; }
+        public bool nofollow { get; set; }
     }
 
     public class AccessibilityData
