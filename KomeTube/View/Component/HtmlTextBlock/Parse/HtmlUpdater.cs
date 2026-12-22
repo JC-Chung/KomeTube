@@ -83,7 +83,7 @@ namespace HtmlTextBlock
                         double internal_height = 0.0;
 
                         if (aTag.Contains("height") && double.TryParse(aTag["height"], out internal_height))
-                            img.Width = internal_height;
+                            img.Height = internal_height;
 
                         img.LoadImage();
                         if (aTag.Contains("href"))

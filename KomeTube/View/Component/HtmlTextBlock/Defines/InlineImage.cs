@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -11,6 +12,8 @@ namespace HtmlTextBlock
 {
 	public class InlineImage
 	{
+		private static readonly ConcurrentDictionary<string, BitmapImage> imageCache = new ConcurrentDictionary<string, BitmapImage>();
+
 		private double height = Double.NaN;
 
 		/// <summary>
@@ -76,11 +79,26 @@ namespace HtmlTextBlock
 		    if (!Uri.TryCreate(URI, UriKind.RelativeOrAbsolute, out uri))
 		        return;
 
+			BitmapImage tmp;
+			if (!imageCache.TryGetValue(URI, out tmp))
+			{
+				try
+				{
+					tmp = new BitmapImage();
+					tmp.BeginInit();
+					tmp.UriSource = uri;
+					tmp.CacheOption = BitmapCacheOption.OnLoad;
+					tmp.EndInit();
+					tmp.Freeze();
+					imageCache.TryAdd(URI, tmp);
+				}
+				catch
+				{
+					return;
+				}
+			}
+
 			image = new Image();
-			BitmapImage tmp = new BitmapImage();
-			tmp.BeginInit();
-		    tmp.UriSource = uri;
-			tmp.EndInit();
 			image.Source = tmp;
 			image.Width = width;
 			image.Height = height;
