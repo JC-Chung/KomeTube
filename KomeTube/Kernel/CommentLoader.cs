@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
@@ -8,12 +9,17 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Text.RegularExpressions;
+using System.IO;
 
 using Newtonsoft;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Serialization;
 
 using KomeTube.Kernel.YtLiveChatDataModel;
+using System.Windows.Documents;
+using static System.Net.Mime.MediaTypeNames;
+using Newtonsoft.Json.Linq;
+using System.Collections;
 
 namespace KomeTube.Kernel
 {
@@ -21,13 +27,46 @@ namespace KomeTube.Kernel
     {
         #region Private Member
 
+        private const int DefaultPollIntervalMs = 1000;
+        private const int InitialRetryDelayMs = 1000;
+        private const int MaxRetryDelayMs = 30000;
+        private const int MaxConsecutiveFailures = 5;
+
+        private enum GetCommentsErrorType
+        {
+            None,
+            Transient,
+            RateLimited,
+            ContinuationInvalid,
+        }
+
+        private struct CommentsResult
+        {
+            public List<CommentData> Comments;
+            public String Continuation;
+            public int TimeoutMs;
+            public GetCommentsErrorType ErrorType;
+            public String ErrorMessage;
+        }
+
         private String _videoUrl;
-        private CookieContainer _cookieContainer;
+        private readonly CookieContainer _cookieContainer;
+        private readonly HttpClientHandler _httpClientHandler;
+        private readonly HttpClient _httpClient;
         private InnerTubeContextData _innerContextData;
         private readonly Object _lockContinuation;
 
         private Task _mainTask;
         private CancellationTokenSource _mainTaskCancelTS;
+
+#if DEBUG
+        /// <summary>
+        /// Debug 用：是否將 get_live_chat 原始 JSON 回應寫入 logs。
+        /// </summary>
+        private static readonly bool EnableLiveChatJsonLog = true;
+        private static readonly Object _liveChatJsonLogLock = new object();
+        private readonly String _liveChatJsonLogPath;
+#endif
 
         #endregion Private Member
 
@@ -37,6 +76,20 @@ namespace KomeTube.Kernel
         {
             _videoUrl = "";
             _lockContinuation = new object();
+            _cookieContainer = new CookieContainer();
+            _httpClientHandler = new HttpClientHandler
+            {
+                UseCookies = true,
+                CookieContainer = _cookieContainer,
+            };
+            _httpClient = new HttpClient(_httpClientHandler);
+            _httpClient.DefaultRequestHeaders.Add("User-Agent", @"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:59.0) Gecko/20100101 Firefox/59.0");
+#if DEBUG
+            _liveChatJsonLogPath = Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory,
+                "logs",
+                String.Format("livechat_{0}.jsonl", DateTime.Now.ToString("yyyyMMdd_HHmmss")));
+#endif
         }
 
         #endregion Constructor
@@ -105,8 +158,8 @@ namespace KomeTube.Kernel
             }
 
             _mainTaskCancelTS = new CancellationTokenSource();
-            _mainTask = Task.Factory.StartNew(() => StartGetComments(url), _mainTaskCancelTS.Token);
-            _mainTask.ContinueWith(StartGetCommentsCompleted, _mainTaskCancelTS.Token);
+            _mainTask = Task.Run(() => StartGetComments(url))
+                .ContinueWith(StartGetCommentsCompleted);
         }
 
         /// <summary>
@@ -179,11 +232,11 @@ namespace KomeTube.Kernel
         /// 開始取得留言，此方法將會進入長時間迴圈，若要停止請使用_mainTaskCancelTS發出cancel請求
         /// </summary>
         /// <param name="url">直播影片位址</param>
-        private void StartGetComments(String url)
+        private async Task StartGetComments(String url)
         {
             RaiseStatusChanged(CommentLoaderStatus.Started);
 
-            String continuation = "";
+            CancellationToken cancellationToken = _mainTaskCancelTS.Token;
 
             //取得聊天室位址
             String liveChatRoomUrl = GetLiveChatRoomUrl(url);
@@ -194,34 +247,105 @@ namespace KomeTube.Kernel
             }
 
             //取得continuation和第一次訪問的留言列表
-            List<CommentData> firstCommentList = ParseLiveChatHtml(liveChatRoomUrl, ref continuation);
-            if (continuation == "")
+            CommentsResult firstResult = await ParseLiveChatHtml(liveChatRoomUrl, cancellationToken);
+            String continuation = firstResult.Continuation;
+            if (String.IsNullOrEmpty(continuation))
             {
                 Debug.WriteLine(String.Format("[StartGetComments] ParseLiveChatHtml無法取得continuation參數"));
                 return;
             }
 
             this.VideoUrl = url;
-            RaiseCommentsReceive(firstCommentList);
+            RaiseCommentsReceive(firstResult.Comments);
 
             //持續取得留言
-            while (!_mainTaskCancelTS.IsCancellationRequested)
+            int consecutiveFailures = 0;
+            int currentBackoffMs = InitialRetryDelayMs;
+
+            while (!cancellationToken.IsCancellationRequested)
             {
-                List<CommentData> comments = GetComments(ref continuation);
+                CommentsResult result = await GetComments(continuation, cancellationToken);
 
-                if (comments != null
-                    && comments.Count > 0)
+                if (cancellationToken.IsCancellationRequested)
                 {
-                    RaiseCommentsReceive(comments);
+                    break;
                 }
 
-                if (continuation == "")
+                if (result.Comments != null)
                 {
-                    Debug.WriteLine(String.Format("[StartGetComments] GetComments無法取得continuation參數"));
-                    return;
+                    // 成功取得回應，重置退避狀態並更新 continuation
+                    consecutiveFailures = 0;
+                    currentBackoffMs = InitialRetryDelayMs;
+                    continuation = result.Continuation;
+
+                    if (result.Comments.Count > 0)
+                    {
+                        RaiseCommentsReceive(result.Comments);
+                    }
+
+                    try
+                    {
+                        await Task.Delay(result.TimeoutMs, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
+                    continue;
                 }
 
-                SpinWait.SpinUntil(() => false, 1000);
+                // 取得留言失敗且非取消，依錯誤類型處理
+                if (result.ErrorType == GetCommentsErrorType.ContinuationInvalid)
+                {
+                    String errMsg = String.IsNullOrEmpty(result.ErrorMessage)
+                        ? "continuation失效"
+                        : result.ErrorMessage;
+                    Debug.WriteLine(String.Format("[StartGetComments] {0}", errMsg));
+                    RaiseError(CommentLoaderErrorCode.GetCommentsError, errMsg);
+                    break;
+                }
+
+                consecutiveFailures++;
+                if (consecutiveFailures > MaxConsecutiveFailures)
+                {
+                    String errMsg = String.IsNullOrEmpty(result.ErrorMessage)
+                        ? String.Format("連續取得留言失敗超過 {0} 次", MaxConsecutiveFailures)
+                        : String.Format("連續取得留言失敗超過 {0} 次: {1}", MaxConsecutiveFailures, result.ErrorMessage);
+                    Debug.WriteLine(String.Format("[StartGetComments] {0}", errMsg));
+                    RaiseError(CommentLoaderErrorCode.GetCommentsError, errMsg);
+                    break;
+                }
+
+                int delayMs;
+                if (result.ErrorType == GetCommentsErrorType.RateLimited)
+                {
+                    // 被 YouTube 限制 (HTTP 403/429)：退避時間加倍（上限 MaxRetryDelayMs）
+                    delayMs = Math.Min(currentBackoffMs * 2, MaxRetryDelayMs);
+                    currentBackoffMs = delayMs;
+                }
+                else
+                {
+                    delayMs = currentBackoffMs;
+                    currentBackoffMs = Math.Min(currentBackoffMs * 2, MaxRetryDelayMs);
+                }
+
+                Debug.WriteLine(String.Format(
+                    "[StartGetComments] GetComments 失敗 ({0})，第 {1}/{2} 次重試，等待 {3}ms。原因: {4}",
+                    result.ErrorType,
+                    consecutiveFailures,
+                    MaxConsecutiveFailures,
+                    delayMs,
+                    result.ErrorMessage));
+
+                try
+                {
+                    await Task.Delay(delayMs, cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
             }
         }
 
@@ -229,8 +353,7 @@ namespace KomeTube.Kernel
         /// 取得留言的Task結束(StartGetComments方法結束)
         /// </summary>
         /// <param name="sender">已完成的Task</param>
-        /// <param name="obj"></param>
-        private void StartGetCommentsCompleted(Task sender, object obj)
+        private void StartGetCommentsCompleted(Task sender)
         {
             if (sender.IsFaulted)
             {
@@ -245,36 +368,34 @@ namespace KomeTube.Kernel
         /// 取得第一次訪問的cookie資料，並在html中取出ytcfg資料與window["ytInitialData"] 後方的json code，並解析出continuation
         /// </summary>
         /// <param name="liveChatUrl">聊天室位址</param>
-        /// <returns>回傳continuation參數值</returns>
-        private List<CommentData> ParseLiveChatHtml(String liveChatUrl, ref String continuation)
+        /// <param name="cancellationToken">取消權杖</param>
+        /// <returns>回傳初始留言列表與continuation參數值</returns>
+        private async Task<CommentsResult> ParseLiveChatHtml(String liveChatUrl, CancellationToken cancellationToken)
         {
             String htmlContent = "";
+            String continuation = "";
             List<CommentData> initComments = new List<CommentData>();
 
             RaiseStatusChanged(CommentLoaderStatus.GetLiveChatHtml);
-            CookieContainer cc = new CookieContainer();
-
-            var handler = new HttpClientHandler
-            {
-                UseCookies = true,
-                CookieContainer = cc,
-            };
 
             //取得HTML內容
-            using (HttpClient client = new HttpClient(handler))
+            try
             {
-                try
+                using (HttpResponseMessage respMsg = await _httpClient.GetAsync(liveChatUrl, cancellationToken))
                 {
-                    client.DefaultRequestHeaders.Add("User-Agent", @"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:59.0) Gecko/20100101 Firefox/59.0");
-                    htmlContent = client.GetStringAsync(liveChatUrl).Result;
-                    _cookieContainer = handler.CookieContainer;
+                    respMsg.EnsureSuccessStatusCode();
+                    htmlContent = await respMsg.Content.ReadAsStringAsync();
                 }
-                catch (Exception e)
-                {
-                    Debug.WriteLine(String.Format("[ParseLiveChatHtml] 無法取得聊天室HTML內容. Excetion:{0}", e.Message));
-                    RaiseError(CommentLoaderErrorCode.CanNotGetLiveChatHtml, e.Message);
-                    return null;
-                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return new CommentsResult { Comments = null, Continuation = "", TimeoutMs = DefaultPollIntervalMs };
+            }
+            catch (Exception e)
+            {
+                Debug.WriteLine(String.Format("[ParseLiveChatHtml] 無法取得聊天室HTML內容. Excetion:{0}", e.Message));
+                RaiseError(CommentLoaderErrorCode.CanNotGetLiveChatHtml, e.Message);
+                return new CommentsResult { Comments = null, Continuation = "", TimeoutMs = DefaultPollIntervalMs };
             }
 
             //解析YtCfg
@@ -284,7 +405,7 @@ namespace KomeTube.Kernel
             {
                 Debug.WriteLine(String.Format("[ParseLiveChatHtml] 無法解析YtCfg. HTML content:{0}", htmlContent));
                 RaiseError(CommentLoaderErrorCode.CanNotParseYtCfg, htmlContent);
-                return null;
+                return new CommentsResult { Comments = null, Continuation = "", TimeoutMs = DefaultPollIntervalMs };
             }
             //解析inner context data
             _innerContextData = ParseInnerContextData(strCfg);
@@ -296,7 +417,7 @@ namespace KomeTube.Kernel
             {
                 Debug.WriteLine(String.Format("[ParseLiveChatHtml] 無法解析HTML. HTML content:{0}", htmlContent));
                 RaiseError(CommentLoaderErrorCode.CanNotParseLiveChatHtml, htmlContent);
-                return null;
+                return new CommentsResult { Comments = null, Continuation = "", TimeoutMs = DefaultPollIntervalMs };
             }
 
             //解析json data
@@ -315,16 +436,19 @@ namespace KomeTube.Kernel
                 _innerContextData.continuation = continuation;
 
                 var actions = jsonData["contents"]["liveChatRenderer"]["actions"];
+#if DEBUG
+                WriteLiveChatJsonLog(actions == null ? "null" : JsonConvert.SerializeObject(actions), "initial");
+#endif
                 initComments = ParseComment(actions);
             }
             catch (Exception e)
             {
                 Debug.WriteLine(String.Format("[ParseLiveChatHtml] 無法解析json data:{0}", e.Message));
                 RaiseError(CommentLoaderErrorCode.CanNotParseLiveChatHtml, ytInitialData);
-                return null;
+                return new CommentsResult { Comments = null, Continuation = "", TimeoutMs = DefaultPollIntervalMs };
             }
 
-            return initComments;
+            return new CommentsResult { Comments = initComments, Continuation = continuation, TimeoutMs = DefaultPollIntervalMs };
         }
 
         /// <summary>
@@ -402,64 +526,249 @@ namespace KomeTube.Kernel
         /// 利用Youtube API 'get_live_chat'取得聊天室留言，並解析continuation參數供下次取得留言使用
         /// </summary>
         /// <param name="continuation">Continuation參數</param>
-        /// <returns>成功時回傳留言資料，失敗則回傳null。</returns>
-        private List<CommentData> GetComments(ref String continuation)
+        /// <param name="cancellationToken">取消權杖</param>
+        /// <returns>成功時回傳留言資料（無新留言為空清單）、下次continuation與輪詢間隔；失敗或取消則Comments為null並附帶ErrorType。</returns>
+        private async Task<CommentsResult> GetComments(String continuation, CancellationToken cancellationToken)
         {
-            if (continuation == null || continuation == "")
+            if (String.IsNullOrEmpty(continuation))
             {
-                RaiseError(CommentLoaderErrorCode.GetCommentsError, new Exception("continuation參數錯誤"));
-                return null;
+                return new CommentsResult
+                {
+                    Comments = null,
+                    Continuation = "",
+                    TimeoutMs = DefaultPollIntervalMs,
+                    ErrorType = GetCommentsErrorType.ContinuationInvalid,
+                    ErrorMessage = "continuation參數錯誤",
+                };
             }
 
             RaiseStatusChanged(CommentLoaderStatus.GetComments);
 
             String chatUrl = GetLiveChatUrl(_innerContextData.INNERTUBE_API_KEY);
             List<CommentData> ret = null;
+            String nextContinuation = "";
+            int timeoutMs = DefaultPollIntervalMs;
             String resp = "";
-            HttpClientHandler handler = new HttpClientHandler()
-            {
-                UseCookies = true,
-                CookieContainer = _cookieContainer,
-            };
 
-            using (HttpClient client = new HttpClient(handler))
+            try
             {
-                try
+                using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, chatUrl))
                 {
-                    StringContent dataContent = new StringContent(_innerContextData.ToString(), Encoding.UTF8, "application/json");
+                    request.Headers.Add("Origin", "https://www.youtube.com");
+                    request.Content = new StringContent(_innerContextData.ToString(), Encoding.UTF8, "application/json");
 
                     //取得聊天室留言
-                    client.DefaultRequestHeaders.Add("User-Agent", @"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:59.0) Gecko/20100101 Firefox/59.0");
-                    client.DefaultRequestHeaders.Add("Origin", "https://www.youtube.com");
-
-                    HttpResponseMessage respMsg = client.PostAsync(chatUrl, dataContent).Result;
-                    resp = respMsg.Content.ReadAsStringAsync().Result;
-
-                    //解析continuation供下次取得留言使用
-                    dynamic jsonData = JsonConvert.DeserializeObject<Dictionary<String, dynamic>>(resp);
-                    var data = jsonData["continuationContents"]["liveChatContinuation"]["continuations"][0]["invalidationContinuationData"];
-                    if (data == null)
+                    using (HttpResponseMessage respMsg = await _httpClient.SendAsync(request, cancellationToken))
                     {
-                        data = jsonData["continuationContents"]["liveChatContinuation"]["continuations"][0]["timedContinuationData"];
-                    }
-                    continuation = Convert.ToString(JsonHelper.TryGetValue(data, "continuation", ""));
-                    _innerContextData.continuation = continuation;
-                    _cookieContainer = handler.CookieContainer;
+                        int statusCode = (int)respMsg.StatusCode;
+                        if (!respMsg.IsSuccessStatusCode)
+                        {
+                            String httpErrMsg = String.Format("HTTP {0} ({1})", statusCode, respMsg.ReasonPhrase);
+                            Debug.WriteLine(String.Format("[GetComments] HTTP 錯誤: {0}", httpErrMsg));
 
-                    //解析留言資料
-                    var commentActions = jsonData["continuationContents"]["liveChatContinuation"]["actions"];
-                    ret = ParseComment(commentActions);
+                            if (statusCode == 403 || statusCode == 429)
+                            {
+                                return new CommentsResult
+                                {
+                                    Comments = null,
+                                    Continuation = continuation,
+                                    TimeoutMs = DefaultPollIntervalMs,
+                                    ErrorType = GetCommentsErrorType.RateLimited,
+                                    ErrorMessage = httpErrMsg,
+                                };
+                            }
+
+                            if ((statusCode >= 500 && statusCode <= 599) || statusCode == 408)
+                            {
+                                return new CommentsResult
+                                {
+                                    Comments = null,
+                                    Continuation = continuation,
+                                    TimeoutMs = DefaultPollIntervalMs,
+                                    ErrorType = GetCommentsErrorType.Transient,
+                                    ErrorMessage = httpErrMsg,
+                                };
+                            }
+
+                            return new CommentsResult
+                            {
+                                Comments = null,
+                                Continuation = "",
+                                TimeoutMs = DefaultPollIntervalMs,
+                                ErrorType = GetCommentsErrorType.ContinuationInvalid,
+                                ErrorMessage = httpErrMsg,
+                            };
+                        }
+
+                        resp = await respMsg.Content.ReadAsStringAsync();
+                    }
                 }
-                catch (Exception e)
+#if DEBUG
+                WriteLiveChatJsonLog(resp, "polling");
+#endif
+
+                //解析continuation供下次取得留言使用
+                Dictionary<String, dynamic> jsonData = JsonConvert.DeserializeObject<Dictionary<String, dynamic>>(resp);
+                if (jsonData == null)
                 {
-                    Debug.WriteLine(String.Format("[GetComments] 無法取得聊天室HTML內容. Excetion:{0}", e.Message));
-                    RaiseError(CommentLoaderErrorCode.GetCommentsError, e.Message);
-                    return null;
+                    Debug.WriteLine("[GetComments] 無法解析 JSON 回應（結果為 null）");
+                    return new CommentsResult
+                    {
+                        Comments = null,
+                        Continuation = continuation,
+                        TimeoutMs = DefaultPollIntervalMs,
+                        ErrorType = GetCommentsErrorType.Transient,
+                        ErrorMessage = "回應 JSON 為空",
+                    };
                 }
+
+                dynamic continuationObj = JsonHelper.TryGetValueByXPath(
+                    jsonData,
+                    "continuationContents.liveChatContinuation.continuations.0",
+                    null);
+                dynamic invalidationData = continuationObj != null
+                    ? JsonHelper.TryGetValue(continuationObj, "invalidationContinuationData", null)
+                    : null;
+                dynamic timedData = continuationObj != null
+                    ? JsonHelper.TryGetValue(continuationObj, "timedContinuationData", null)
+                    : null;
+
+                if (invalidationData != null)
+                {
+                    nextContinuation = Convert.ToString(JsonHelper.TryGetValue(invalidationData, "continuation", ""));
+                }
+                if (String.IsNullOrEmpty(nextContinuation) && timedData != null)
+                {
+                    nextContinuation = Convert.ToString(JsonHelper.TryGetValue(timedData, "continuation", ""));
+                }
+
+                if (String.IsNullOrEmpty(nextContinuation))
+                {
+                    Debug.WriteLine("[GetComments] 回應中缺少有效的 timedContinuationData / invalidationContinuationData");
+                    return new CommentsResult
+                    {
+                        Comments = null,
+                        Continuation = "",
+                        TimeoutMs = DefaultPollIntervalMs,
+                        ErrorType = GetCommentsErrorType.ContinuationInvalid,
+                        ErrorMessage = "continuation已失效（回應中無有效的 continuation 資料）",
+                    };
+                }
+
+                if (timedData != null)
+                {
+                    int parsedTimeoutMs;
+                    object rawTimeoutMs = JsonHelper.TryGetValue(timedData, "timeoutMs", null);
+                    if (rawTimeoutMs != null
+                        && Int32.TryParse(Convert.ToString(rawTimeoutMs), out parsedTimeoutMs)
+                        && parsedTimeoutMs > 0)
+                    {
+                        timeoutMs = parsedTimeoutMs;
+                    }
+                }
+
+                //解析留言資料
+                dynamic commentActions = JsonHelper.TryGetValueByXPath(
+                    jsonData,
+                    "continuationContents.liveChatContinuation.actions",
+                    null);
+                ret = ParseComment(commentActions) ?? new List<CommentData>();
+
+                _innerContextData.continuation = nextContinuation;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return new CommentsResult
+                {
+                    Comments = null,
+                    Continuation = continuation,
+                    TimeoutMs = DefaultPollIntervalMs,
+                    ErrorType = GetCommentsErrorType.None,
+                    ErrorMessage = null,
+                };
+            }
+            catch (Exception e)
+            {
+                Debug.WriteLine(String.Format("[GetComments] 無法取得聊天室留言. Exception:{0}", e.Message));
+                return new CommentsResult
+                {
+                    Comments = null,
+                    Continuation = continuation,
+                    TimeoutMs = DefaultPollIntervalMs,
+                    ErrorType = GetCommentsErrorType.Transient,
+                    ErrorMessage = e.Message,
+                };
             }
 
-            return ret;
+            return new CommentsResult
+            {
+                Comments = ret,
+                Continuation = nextContinuation,
+                TimeoutMs = timeoutMs,
+                ErrorType = GetCommentsErrorType.None,
+                ErrorMessage = null,
+            };
         }
+
+#if DEBUG
+        /// <summary>
+        /// 將聊天室原始 JSON 以 JSONL 格式附加寫入 log，並加上 source 欄位。寫入失敗不影響後續解析。
+        /// </summary>
+        /// <param name="json">原始 JSON 字串</param>
+        /// <param name="source">紀錄來源，initial 或 polling</param>
+        private void WriteLiveChatJsonLog(String json, String source)
+        {
+            if (!EnableLiveChatJsonLog)
+            {
+                return;
+            }
+
+            if (json == null)
+            {
+                json = "";
+            }
+
+            try
+            {
+                String logDir = Path.GetDirectoryName(_liveChatJsonLogPath);
+                if (!Directory.Exists(logDir))
+                {
+                    Directory.CreateDirectory(logDir);
+                }
+
+                String payload = json.Replace("\r", "").Replace("\n", "").Trim();
+                String line;
+                if (payload.StartsWith("{") && payload.EndsWith("}"))
+                {
+                    if (payload == "{}")
+                    {
+                        line = String.Format("{{\"source\":\"{0}\"}}", source);
+                    }
+                    else
+                    {
+                        line = String.Format("{{\"source\":\"{0}\",{1}", source, payload.Substring(1));
+                    }
+                }
+                else if (payload.StartsWith("[") && payload.EndsWith("]"))
+                {
+                    line = String.Format("{{\"source\":\"{0}\",\"actions\":{1}}}", source, payload);
+                }
+                else
+                {
+                    line = String.Format("{{\"source\":\"{0}\",\"data\":{1}}}", source, JsonConvert.SerializeObject(payload));
+                }
+
+                lock (_liveChatJsonLogLock)
+                {
+                    File.AppendAllText(_liveChatJsonLogPath, line + Environment.NewLine, new UTF8Encoding(false));
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.WriteLine(String.Format("[WriteLiveChatJsonLog] 寫入 livechat JSON log 失敗. Exception:{0}", e.Message));
+            }
+        }
+#endif
 
         /// <summary>
         /// 解析留言資訊
@@ -652,14 +961,17 @@ namespace KomeTube.Kernel
             }
 
             dynamic thumbsObj = JsonHelper.TryGetValueByXPath(sponsorshipsHedRd, "image.thumbnails");
-            for (int i = 0; i < thumbsObj.Count; i++)
+            if (thumbsObj != null)
             {
-                Thumbnails thumbs = new Thumbnails();
-                thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
-                thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
-                thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
+                for (int i = 0; i < thumbsObj.Count; i++)
+                {
+                    Thumbnails thumbs = new Thumbnails();
+                    thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
+                    thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
+                    thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
 
-                liveChatSponsorshipsHeaderRenderer.image.thumbnails.Add(thumbs);
+                    liveChatSponsorshipsHeaderRenderer.image.thumbnails.Add(thumbs);
+                }
             }
 
             liveChatSponsorshipsHeaderRenderer.image.accessibility.accessibilityData.label = Convert.ToString(JsonHelper.TryGetValueByXPath(sponsorshipsHedRd, "image.accessibility.accessibilityData.label", ""));
@@ -822,7 +1134,7 @@ namespace KomeTube.Kernel
             else
                 liveChatTextMessageRenderer.message.simpleText = "";
 
-            var authorBadges = JsonHelper.TryGetValueByXPath(txtMsgRd, "authorBadges", null);
+            var authorBadges = JsonHelper.TryGetValueByXPath(txtMsgRd, "authorBadges");
             if (authorBadges != null)
             {
                 //留言者可能擁有多個徽章 (EX:管理員、會員)
@@ -867,8 +1179,86 @@ namespace KomeTube.Kernel
         /// <returns>回傳留言文字。若json data內非一般文字則回傳空字串</returns>
         private string ParseText(dynamic run)
         {
-            string xPath = "text";
-            return Convert.ToString(JsonHelper.TryGetValueByXPath(run, xPath, ""));
+            dynamic navigationObj = JsonHelper.TryGetValue(run, "navigationEndpoint");
+
+            if (navigationObj != null)
+            {
+                return Convert.ToString(ParseNavigationEndpoint(navigationObj, run));
+            }
+            
+            return Convert.ToString(JsonHelper.TryGetValueByXPath(run, "text", ""));
+        }
+
+        /// <summary>
+        /// 解析被省略的連結
+        /// </summary>
+        /// <param name="run">json data</param>
+        /// <returns>回傳留言文字。若json data內非一般文字則回傳空字串</returns>
+        private string ParseYouTubeLink(string url)
+        {
+            string[] redirects = {"redirect", "https://www.youtube.com/redirect"};
+            if (redirects.Any(prefix => url.StartsWith(prefix)))
+            {
+                NameValueCollection queryParameters = ParseQueryString(url);
+                // 獲取 'q' 參數的值
+                string qValue = queryParameters.Get("q") ?? string.Empty;
+                return qValue;
+            }
+            else
+            {
+                if (url.StartsWith("//"))
+                {
+                    return "https:" + url;
+                }
+                else
+                {
+                    if (url.StartsWith("/"))
+                    {
+                        return "https://www.youtube.com" + url;
+                    }
+                    else
+                    {
+                        return url;
+                    }
+                }
+            }
+        }
+
+        private static NameValueCollection ParseQueryString(string text)
+        {
+            NameValueCollection queryParameters = new NameValueCollection();
+            string queryString = new Uri(text).Query;
+            string[] pairs = queryString.Split(new char[] { '&', '?' });
+            foreach (string pair in pairs)
+            {
+                string[] keyValue = pair.Split(new char[] { '=' }, 2);
+                if (keyValue.Length == 2)
+                {
+                    string key = Uri.UnescapeDataString(keyValue[0]);
+                    string value = Uri.UnescapeDataString(keyValue[1]);
+                    queryParameters.Add(key, value);
+                }
+            }
+            return queryParameters;
+        }
+
+        /// <summary>
+        /// 解析被省略的連結
+        /// </summary>
+        /// <param name="run">json data</param>
+        /// <returns>回傳留言文字。若json data內非一般文字則回傳空字串</returns>
+        private string ParseNavigationEndpoint(dynamic navigationObj, dynamic run)
+        {
+            try
+            {
+                string redirect_url = JsonHelper.TryGetValueByXPath(navigationObj, "commandMetadata.webCommandMetadata.url", "");
+                return Convert.ToString(ParseYouTubeLink(redirect_url));
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(ex.Message);
+                return Convert.ToString(JsonHelper.TryGetValueByXPath(run, "text", ""));
+            }
         }
 
         /// <summary>
@@ -887,28 +1277,37 @@ namespace KomeTube.Kernel
             ret.emojiId = Convert.ToString(JsonHelper.TryGetValue(emojiObj, "emojiId", ""));
 
             dynamic shortcuts = JsonHelper.TryGetValue(emojiObj, "shortcuts");
-            for (int i = 0; i < shortcuts.Count; i++)
+            if (shortcuts != null)
             {
-                ret.shortcuts.Add(Convert.ToString(shortcuts[i]));
+                for (int i = 0; i < shortcuts.Count; i++)
+                {
+                    ret.shortcuts.Add(Convert.ToString(shortcuts[i]));
+                }
             }
 
             dynamic searchTerms = JsonHelper.TryGetValue(emojiObj, "searchTerms");
-            for (int i = 0; i < searchTerms.Count; i++)
+            if (searchTerms != null)
             {
-                ret.searchTerms.Add(Convert.ToString(searchTerms[i]));
+                for (int i = 0; i < searchTerms.Count; i++)
+                {
+                    ret.searchTerms.Add(Convert.ToString(searchTerms[i]));
+                }
             }
 
             ret.isCustomEmoji = Convert.ToBoolean(JsonHelper.TryGetValue(emojiObj, "isCustomEmoji", false));
 
             dynamic thumbsObj = JsonHelper.TryGetValueByXPath(emojiObj, "image.thumbnails");
-            for (int i = 0; i < thumbsObj.Count; i++)
+            if (thumbsObj != null)
             {
-                Thumbnails thumbs = new Thumbnails();
-                thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
-                thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
-                thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
+                for (int i = 0; i < thumbsObj.Count; i++)
+                {
+                    Thumbnails thumbs = new Thumbnails();
+                    thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
+                    thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
+                    thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
 
-                ret.image.thumbnails.Add(thumbs);
+                    ret.image.thumbnails.Add(thumbs);
+                }
             }
 
             ret.image.accessibility.accessibilityData.label = Convert.ToString(JsonHelper.TryGetValueByXPath(emojiObj, "image.accessibility.accessibilityData.label", ""));
@@ -925,14 +1324,17 @@ namespace KomeTube.Kernel
         {
             Sticker ret = new Sticker();
             dynamic thumbsObj = JsonHelper.TryGetValueByXPath(sticker_data, "thumbnails");
-            for (int i = 0; i < thumbsObj.Count; i++)
+            if (thumbsObj != null)
             {
-                Thumbnails thumbs = new Thumbnails();
-                thumbs.url = $"https:{Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"))}";
-                thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
-                thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
+                for (int i = 0; i < thumbsObj.Count; i++)
+                {
+                    Thumbnails thumbs = new Thumbnails();
+                    thumbs.url = $"https:{Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"))}";
+                    thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
+                    thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
 
-                ret.thumbnails.Add(thumbs);
+                    ret.thumbnails.Add(thumbs);
+                }
             }
 
             ret.accessibility.accessibilityData.label = Convert.ToString(JsonHelper.TryGetValueByXPath(sticker_data, "accessibility.accessibilityData.label", "???"));
