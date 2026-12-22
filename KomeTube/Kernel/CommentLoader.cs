@@ -28,12 +28,25 @@ namespace KomeTube.Kernel
         #region Private Member
 
         private const int DefaultPollIntervalMs = 1000;
+        private const int InitialRetryDelayMs = 1000;
+        private const int MaxRetryDelayMs = 30000;
+        private const int MaxConsecutiveFailures = 5;
+
+        private enum GetCommentsErrorType
+        {
+            None,
+            Transient,
+            RateLimited,
+            ContinuationInvalid,
+        }
 
         private struct CommentsResult
         {
             public List<CommentData> Comments;
             public String Continuation;
             public int TimeoutMs;
+            public GetCommentsErrorType ErrorType;
+            public String ErrorMessage;
         }
 
         private String _videoUrl;
@@ -145,8 +158,8 @@ namespace KomeTube.Kernel
             }
 
             _mainTaskCancelTS = new CancellationTokenSource();
-            _mainTask = Task.Run(() => StartGetComments(url));
-            _mainTask.ContinueWith(StartGetCommentsCompleted, _mainTaskCancelTS.Token);
+            _mainTask = Task.Run(() => StartGetComments(url))
+                .ContinueWith(StartGetCommentsCompleted);
         }
 
         /// <summary>
@@ -246,31 +259,88 @@ namespace KomeTube.Kernel
             RaiseCommentsReceive(firstResult.Comments);
 
             //持續取得留言
+            int consecutiveFailures = 0;
+            int currentBackoffMs = InitialRetryDelayMs;
+
             while (!cancellationToken.IsCancellationRequested)
             {
                 CommentsResult result = await GetComments(continuation, cancellationToken);
-                continuation = result.Continuation;
-
-                if (result.Comments != null
-                    && result.Comments.Count > 0)
-                {
-                    RaiseCommentsReceive(result.Comments);
-                }
 
                 if (cancellationToken.IsCancellationRequested)
                 {
                     break;
                 }
 
-                if (String.IsNullOrEmpty(continuation))
+                if (result.Comments != null)
                 {
-                    Debug.WriteLine(String.Format("[StartGetComments] GetComments無法取得continuation參數"));
-                    return;
+                    // 成功取得回應，重置退避狀態並更新 continuation
+                    consecutiveFailures = 0;
+                    currentBackoffMs = InitialRetryDelayMs;
+                    continuation = result.Continuation;
+
+                    if (result.Comments.Count > 0)
+                    {
+                        RaiseCommentsReceive(result.Comments);
+                    }
+
+                    try
+                    {
+                        await Task.Delay(result.TimeoutMs, cancellationToken);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
+                    continue;
                 }
+
+                // 取得留言失敗且非取消，依錯誤類型處理
+                if (result.ErrorType == GetCommentsErrorType.ContinuationInvalid)
+                {
+                    String errMsg = String.IsNullOrEmpty(result.ErrorMessage)
+                        ? "continuation失效"
+                        : result.ErrorMessage;
+                    Debug.WriteLine(String.Format("[StartGetComments] {0}", errMsg));
+                    RaiseError(CommentLoaderErrorCode.GetCommentsError, errMsg);
+                    break;
+                }
+
+                consecutiveFailures++;
+                if (consecutiveFailures > MaxConsecutiveFailures)
+                {
+                    String errMsg = String.IsNullOrEmpty(result.ErrorMessage)
+                        ? String.Format("連續取得留言失敗超過 {0} 次", MaxConsecutiveFailures)
+                        : String.Format("連續取得留言失敗超過 {0} 次: {1}", MaxConsecutiveFailures, result.ErrorMessage);
+                    Debug.WriteLine(String.Format("[StartGetComments] {0}", errMsg));
+                    RaiseError(CommentLoaderErrorCode.GetCommentsError, errMsg);
+                    break;
+                }
+
+                int delayMs;
+                if (result.ErrorType == GetCommentsErrorType.RateLimited)
+                {
+                    // 被 YouTube 限制 (HTTP 403/429)：退避時間加倍（上限 MaxRetryDelayMs）
+                    delayMs = Math.Min(currentBackoffMs * 2, MaxRetryDelayMs);
+                    currentBackoffMs = delayMs;
+                }
+                else
+                {
+                    delayMs = currentBackoffMs;
+                    currentBackoffMs = Math.Min(currentBackoffMs * 2, MaxRetryDelayMs);
+                }
+
+                Debug.WriteLine(String.Format(
+                    "[StartGetComments] GetComments 失敗 ({0})，第 {1}/{2} 次重試，等待 {3}ms。原因: {4}",
+                    result.ErrorType,
+                    consecutiveFailures,
+                    MaxConsecutiveFailures,
+                    delayMs,
+                    result.ErrorMessage));
 
                 try
                 {
-                    await Task.Delay(result.TimeoutMs, cancellationToken);
+                    await Task.Delay(delayMs, cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -283,8 +353,7 @@ namespace KomeTube.Kernel
         /// 取得留言的Task結束(StartGetComments方法結束)
         /// </summary>
         /// <param name="sender">已完成的Task</param>
-        /// <param name="obj"></param>
-        private void StartGetCommentsCompleted(Task sender, object obj)
+        private void StartGetCommentsCompleted(Task sender)
         {
             if (sender.IsFaulted)
             {
@@ -458,20 +527,26 @@ namespace KomeTube.Kernel
         /// </summary>
         /// <param name="continuation">Continuation參數</param>
         /// <param name="cancellationToken">取消權杖</param>
-        /// <returns>成功時回傳留言資料、下次continuation與輪詢間隔，失敗則Comments為null。</returns>
+        /// <returns>成功時回傳留言資料（無新留言為空清單）、下次continuation與輪詢間隔；失敗或取消則Comments為null並附帶ErrorType。</returns>
         private async Task<CommentsResult> GetComments(String continuation, CancellationToken cancellationToken)
         {
-            if (continuation == null || continuation == "")
+            if (String.IsNullOrEmpty(continuation))
             {
-                RaiseError(CommentLoaderErrorCode.GetCommentsError, new Exception("continuation參數錯誤"));
-                return new CommentsResult { Comments = null, Continuation = continuation, TimeoutMs = DefaultPollIntervalMs };
+                return new CommentsResult
+                {
+                    Comments = null,
+                    Continuation = "",
+                    TimeoutMs = DefaultPollIntervalMs,
+                    ErrorType = GetCommentsErrorType.ContinuationInvalid,
+                    ErrorMessage = "continuation參數錯誤",
+                };
             }
 
             RaiseStatusChanged(CommentLoaderStatus.GetComments);
 
             String chatUrl = GetLiveChatUrl(_innerContextData.INNERTUBE_API_KEY);
             List<CommentData> ret = null;
-            String nextContinuation = continuation;
+            String nextContinuation = "";
             int timeoutMs = DefaultPollIntervalMs;
             String resp = "";
 
@@ -485,6 +560,46 @@ namespace KomeTube.Kernel
                     //取得聊天室留言
                     using (HttpResponseMessage respMsg = await _httpClient.SendAsync(request, cancellationToken))
                     {
+                        int statusCode = (int)respMsg.StatusCode;
+                        if (!respMsg.IsSuccessStatusCode)
+                        {
+                            String httpErrMsg = String.Format("HTTP {0} ({1})", statusCode, respMsg.ReasonPhrase);
+                            Debug.WriteLine(String.Format("[GetComments] HTTP 錯誤: {0}", httpErrMsg));
+
+                            if (statusCode == 403 || statusCode == 429)
+                            {
+                                return new CommentsResult
+                                {
+                                    Comments = null,
+                                    Continuation = continuation,
+                                    TimeoutMs = DefaultPollIntervalMs,
+                                    ErrorType = GetCommentsErrorType.RateLimited,
+                                    ErrorMessage = httpErrMsg,
+                                };
+                            }
+
+                            if ((statusCode >= 500 && statusCode <= 599) || statusCode == 408)
+                            {
+                                return new CommentsResult
+                                {
+                                    Comments = null,
+                                    Continuation = continuation,
+                                    TimeoutMs = DefaultPollIntervalMs,
+                                    ErrorType = GetCommentsErrorType.Transient,
+                                    ErrorMessage = httpErrMsg,
+                                };
+                            }
+
+                            return new CommentsResult
+                            {
+                                Comments = null,
+                                Continuation = "",
+                                TimeoutMs = DefaultPollIntervalMs,
+                                ErrorType = GetCommentsErrorType.ContinuationInvalid,
+                                ErrorMessage = httpErrMsg,
+                            };
+                        }
+
                         resp = await respMsg.Content.ReadAsStringAsync();
                     }
                 }
@@ -493,16 +608,52 @@ namespace KomeTube.Kernel
 #endif
 
                 //解析continuation供下次取得留言使用
-                dynamic jsonData = JsonConvert.DeserializeObject<Dictionary<String, dynamic>>(resp);
-                var continuationObj = jsonData["continuationContents"]["liveChatContinuation"]["continuations"][0];
-                var data = continuationObj["invalidationContinuationData"];
-                var timedData = continuationObj["timedContinuationData"];
-                if (data == null)
+                Dictionary<String, dynamic> jsonData = JsonConvert.DeserializeObject<Dictionary<String, dynamic>>(resp);
+                if (jsonData == null)
                 {
-                    data = timedData;
+                    Debug.WriteLine("[GetComments] 無法解析 JSON 回應（結果為 null）");
+                    return new CommentsResult
+                    {
+                        Comments = null,
+                        Continuation = continuation,
+                        TimeoutMs = DefaultPollIntervalMs,
+                        ErrorType = GetCommentsErrorType.Transient,
+                        ErrorMessage = "回應 JSON 為空",
+                    };
                 }
-                nextContinuation = Convert.ToString(JsonHelper.TryGetValue(data, "continuation", ""));
-                _innerContextData.continuation = nextContinuation;
+
+                dynamic continuationObj = JsonHelper.TryGetValueByXPath(
+                    jsonData,
+                    "continuationContents.liveChatContinuation.continuations.0",
+                    null);
+                dynamic invalidationData = continuationObj != null
+                    ? JsonHelper.TryGetValue(continuationObj, "invalidationContinuationData", null)
+                    : null;
+                dynamic timedData = continuationObj != null
+                    ? JsonHelper.TryGetValue(continuationObj, "timedContinuationData", null)
+                    : null;
+
+                if (invalidationData != null)
+                {
+                    nextContinuation = Convert.ToString(JsonHelper.TryGetValue(invalidationData, "continuation", ""));
+                }
+                if (String.IsNullOrEmpty(nextContinuation) && timedData != null)
+                {
+                    nextContinuation = Convert.ToString(JsonHelper.TryGetValue(timedData, "continuation", ""));
+                }
+
+                if (String.IsNullOrEmpty(nextContinuation))
+                {
+                    Debug.WriteLine("[GetComments] 回應中缺少有效的 timedContinuationData / invalidationContinuationData");
+                    return new CommentsResult
+                    {
+                        Comments = null,
+                        Continuation = "",
+                        TimeoutMs = DefaultPollIntervalMs,
+                        ErrorType = GetCommentsErrorType.ContinuationInvalid,
+                        ErrorMessage = "continuation已失效（回應中無有效的 continuation 資料）",
+                    };
+                }
 
                 if (timedData != null)
                 {
@@ -517,21 +668,46 @@ namespace KomeTube.Kernel
                 }
 
                 //解析留言資料
-                var commentActions = jsonData["continuationContents"]["liveChatContinuation"]["actions"];
-                ret = ParseComment(commentActions);
+                dynamic commentActions = JsonHelper.TryGetValueByXPath(
+                    jsonData,
+                    "continuationContents.liveChatContinuation.actions",
+                    null);
+                ret = ParseComment(commentActions) ?? new List<CommentData>();
+
+                _innerContextData.continuation = nextContinuation;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                return new CommentsResult { Comments = null, Continuation = continuation, TimeoutMs = DefaultPollIntervalMs };
+                return new CommentsResult
+                {
+                    Comments = null,
+                    Continuation = continuation,
+                    TimeoutMs = DefaultPollIntervalMs,
+                    ErrorType = GetCommentsErrorType.None,
+                    ErrorMessage = null,
+                };
             }
             catch (Exception e)
             {
-                Debug.WriteLine(String.Format("[GetComments] 無法取得聊天室HTML內容. Excetion:{0}", e.Message));
-                RaiseError(CommentLoaderErrorCode.GetCommentsError, e.Message);
-                return new CommentsResult { Comments = null, Continuation = continuation, TimeoutMs = DefaultPollIntervalMs };
+                Debug.WriteLine(String.Format("[GetComments] 無法取得聊天室留言. Exception:{0}", e.Message));
+                return new CommentsResult
+                {
+                    Comments = null,
+                    Continuation = continuation,
+                    TimeoutMs = DefaultPollIntervalMs,
+                    ErrorType = GetCommentsErrorType.Transient,
+                    ErrorMessage = e.Message,
+                };
             }
 
-            return new CommentsResult { Comments = ret, Continuation = nextContinuation, TimeoutMs = timeoutMs };
+            return new CommentsResult
+            {
+                Comments = ret,
+                Continuation = nextContinuation,
+                TimeoutMs = timeoutMs,
+                ErrorType = GetCommentsErrorType.None,
+                ErrorMessage = null,
+            };
         }
 
 #if DEBUG
