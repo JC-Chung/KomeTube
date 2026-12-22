@@ -961,14 +961,17 @@ namespace KomeTube.Kernel
             }
 
             dynamic thumbsObj = JsonHelper.TryGetValueByXPath(sponsorshipsHedRd, "image.thumbnails");
-            for (int i = 0; i < thumbsObj.Count; i++)
+            if (thumbsObj != null)
             {
-                Thumbnails thumbs = new Thumbnails();
-                thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
-                thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
-                thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
+                for (int i = 0; i < thumbsObj.Count; i++)
+                {
+                    Thumbnails thumbs = new Thumbnails();
+                    thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
+                    thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
+                    thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
 
-                liveChatSponsorshipsHeaderRenderer.image.thumbnails.Add(thumbs);
+                    liveChatSponsorshipsHeaderRenderer.image.thumbnails.Add(thumbs);
+                }
             }
 
             liveChatSponsorshipsHeaderRenderer.image.accessibility.accessibilityData.label = Convert.ToString(JsonHelper.TryGetValueByXPath(sponsorshipsHedRd, "image.accessibility.accessibilityData.label", ""));
@@ -1294,14 +1297,17 @@ namespace KomeTube.Kernel
             ret.isCustomEmoji = Convert.ToBoolean(JsonHelper.TryGetValue(emojiObj, "isCustomEmoji", false));
 
             dynamic thumbsObj = JsonHelper.TryGetValueByXPath(emojiObj, "image.thumbnails");
-            for (int i = 0; i < thumbsObj.Count; i++)
+            if (thumbsObj != null)
             {
-                Thumbnails thumbs = new Thumbnails();
-                thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
-                thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
-                thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
+                for (int i = 0; i < thumbsObj.Count; i++)
+                {
+                    Thumbnails thumbs = new Thumbnails();
+                    thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
+                    thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
+                    thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
 
-                ret.image.thumbnails.Add(thumbs);
+                    ret.image.thumbnails.Add(thumbs);
+                }
             }
 
             ret.image.accessibility.accessibilityData.label = Convert.ToString(JsonHelper.TryGetValueByXPath(emojiObj, "image.accessibility.accessibilityData.label", ""));
@@ -1318,14 +1324,17 @@ namespace KomeTube.Kernel
         {
             Sticker ret = new Sticker();
             dynamic thumbsObj = JsonHelper.TryGetValueByXPath(sticker_data, "thumbnails");
-            for (int i = 0; i < thumbsObj.Count; i++)
+            if (thumbsObj != null)
             {
-                Thumbnails thumbs = new Thumbnails();
-                thumbs.url = $"https:{Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"))}";
-                thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
-                thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
+                for (int i = 0; i < thumbsObj.Count; i++)
+                {
+                    Thumbnails thumbs = new Thumbnails();
+                    thumbs.url = $"https:{Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"))}";
+                    thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
+                    thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
 
-                ret.thumbnails.Add(thumbs);
+                    ret.thumbnails.Add(thumbs);
+                }
             }
 
             ret.accessibility.accessibilityData.label = Convert.ToString(JsonHelper.TryGetValueByXPath(sticker_data, "accessibility.accessibilityData.label", "???"));
