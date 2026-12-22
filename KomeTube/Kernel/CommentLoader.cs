@@ -1274,15 +1274,21 @@ namespace KomeTube.Kernel
             ret.emojiId = Convert.ToString(JsonHelper.TryGetValue(emojiObj, "emojiId", ""));
 
             dynamic shortcuts = JsonHelper.TryGetValue(emojiObj, "shortcuts");
-            for (int i = 0; i < shortcuts.Count; i++)
+            if (shortcuts != null)
             {
-                ret.shortcuts.Add(Convert.ToString(shortcuts[i]));
+                for (int i = 0; i < shortcuts.Count; i++)
+                {
+                    ret.shortcuts.Add(Convert.ToString(shortcuts[i]));
+                }
             }
 
             dynamic searchTerms = JsonHelper.TryGetValue(emojiObj, "searchTerms");
-            for (int i = 0; i < searchTerms.Count; i++)
+            if (searchTerms != null)
             {
-                ret.searchTerms.Add(Convert.ToString(searchTerms[i]));
+                for (int i = 0; i < searchTerms.Count; i++)
+                {
+                    ret.searchTerms.Add(Convert.ToString(searchTerms[i]));
+                }
             }
 
             ret.isCustomEmoji = Convert.ToBoolean(JsonHelper.TryGetValue(emojiObj, "isCustomEmoji", false));
