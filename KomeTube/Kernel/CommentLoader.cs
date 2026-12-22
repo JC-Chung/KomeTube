@@ -49,6 +49,15 @@ namespace KomeTube.Kernel
             public String ErrorMessage;
         }
 
+        private static readonly HashSet<string> _ignoredActionMetadataKeys = new HashSet<string>
+        {
+            "clickTrackingParams",
+        };
+
+        private readonly Dictionary<string, Func<JObject, CommentData>> _actionDispatchTable;
+        private readonly Dictionary<string, Action<CommentData, JToken>> _addItemRendererDispatchTable;
+        private readonly Dictionary<string, Action<CommentData, JToken>> _replaceItemRendererDispatchTable;
+
         private String _videoUrl;
         private readonly CookieContainer _cookieContainer;
         private readonly HttpClientHandler _httpClientHandler;
@@ -84,6 +93,29 @@ namespace KomeTube.Kernel
             };
             _httpClient = new HttpClient(_httpClientHandler);
             _httpClient.DefaultRequestHeaders.Add("User-Agent", @"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:59.0) Gecko/20100101 Firefox/59.0");
+
+            _actionDispatchTable = new Dictionary<string, Func<JObject, CommentData>>
+            {
+                { "addChatItemAction", ParseAddChatItemAction },
+                { "replaceChatItemAction", ParseReplaceChatItemAction },
+                { "removeChatItemAction", ParseRemoveChatItemAction },
+            };
+
+            _addItemRendererDispatchTable = new Dictionary<string, Action<CommentData, JToken>>
+            {
+                { "liveChatTextMessageRenderer", (cmt, token) => ParseTextMessage(cmt.addChatItemAction.item.liveChatTextMessageRenderer, token) },
+                { "liveChatPaidMessageRenderer", (cmt, token) => ParsePaidMessage(cmt.addChatItemAction.item.liveChatPaidMessageRenderer, token) },
+                { "liveChatMembershipItemRenderer", (cmt, token) => ParseMembershipItem(cmt.addChatItemAction.item.liveChatMembershipItemRenderer, token) },
+                { "liveChatSponsorshipsGiftRedemptionAnnouncementRenderer", (cmt, token) => ParseGiftRedemptionAnnouncement(cmt.addChatItemAction.item.liveChatSponsorshipsGiftRedemptionAnnouncementRenderer, token) },
+                { "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer", (cmt, token) => ParseGiftPurchaseAnnouncement(cmt.addChatItemAction.item.liveChatSponsorshipsGiftPurchaseAnnouncementRenderer, token) },
+                { "liveChatPaidStickerRenderer", (cmt, token) => ParsePaidSticker(cmt.addChatItemAction.item.liveChatPaidStickerRenderer, token) },
+                { "giftMessageViewModel", (cmt, token) => ParseGiftMessageViewModel(cmt.addChatItemAction.item.giftMessageViewModel, token) },
+            };
+
+            _replaceItemRendererDispatchTable = new Dictionary<string, Action<CommentData, JToken>>
+            {
+                { "liveChatTextMessageRenderer", (cmt, token) => ParseTextMessage(cmt.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer, token) },
+            };
 #if DEBUG
             _liveChatJsonLogPath = Path.Combine(
                 AppDomain.CurrentDomain.BaseDirectory,
@@ -771,7 +803,7 @@ namespace KomeTube.Kernel
 #endif
 
         /// <summary>
-        /// 解析留言資訊
+        /// 解析留言資訊（查表式分派至各 action / renderer parser）
         /// </summary>
         /// <param name="commentActions">json data.</param>
         /// <returns>成功則回傳留言列表，失敗則回傳null</returns>
@@ -785,78 +817,224 @@ namespace KomeTube.Kernel
             List<CommentData> ret = new List<CommentData>();
             for (int i = 0; i < commentActions.Count; i++)
             {
-                CommentData cmt = new CommentData();
-                cmt.addChatItemAction.clientId = Convert.ToString(JsonHelper.TryGetValueByXPath(commentActions[i],
-                    "addChatItemAction.clientId", ""));
-                cmt.replaceChatItemAction.targetItemId = Convert.ToString(JsonHelper.TryGetValueByXPath(commentActions[i],
-                    "replaceChatItemAction.targetItemId", ""));
-
-                var txtMsgRd = JsonHelper.TryGetValueByXPath(commentActions[i],
-                    "addChatItemAction.item.liveChatTextMessageRenderer", null);
-                if (txtMsgRd != null)
+                JObject actionObj = commentActions[i] as JObject;
+                if (actionObj == null)
                 {
-                    ParseTextMessage(cmt.addChatItemAction.item.liveChatTextMessageRenderer, txtMsgRd);
-                }
-                else
-                {
-                    dynamic paidMsgRd = JsonHelper.TryGetValueByXPath(commentActions[i],
-                        "addChatItemAction.item.liveChatPaidMessageRenderer", null);
-                    if (paidMsgRd != null)
-                    {
-                        ParsePaidMessage(cmt.addChatItemAction.item.liveChatPaidMessageRenderer, paidMsgRd);
-                    }
-                    else
-                    {
-                        dynamic membershipItmRd = JsonHelper.TryGetValueByXPath(commentActions[i],
-                            "addChatItemAction.item.liveChatMembershipItemRenderer", null);
-                        if (membershipItmRd != null)
-                        {
-                            ParseMembershipItem(cmt.addChatItemAction.item.liveChatMembershipItemRenderer, membershipItmRd);
-                        }
-                        else
-                        {
-                            dynamic giftRedemptionAcmRd = JsonHelper.TryGetValueByXPath(commentActions[i],
-                                "addChatItemAction.item.liveChatSponsorshipsGiftRedemptionAnnouncementRenderer", null);
-                            if (giftRedemptionAcmRd != null)
-                            {
-                                ParseGiftRedemptionAnnouncement(cmt.addChatItemAction.item.liveChatSponsorshipsGiftRedemptionAnnouncementRenderer, giftRedemptionAcmRd);
-                            }
-                            else
-                            {
-                                ///continue;
-                                dynamic giftPurchaseAcmRd = JsonHelper.TryGetValueByXPath(commentActions[i],
-                                    "addChatItemAction.item.liveChatSponsorshipsGiftPurchaseAnnouncementRenderer", null);
-                                if (giftPurchaseAcmRd != null)
-                                {
-                                    ParseGiftPurchaseAnnouncement(cmt.addChatItemAction.item.liveChatSponsorshipsGiftPurchaseAnnouncementRenderer, giftPurchaseAcmRd);
-                                }
-                                else
-                                {
-                                    dynamic paidStkRd = JsonHelper.TryGetValueByXPath(commentActions[i],
-                                        "addChatItemAction.item.liveChatPaidStickerRenderer", null);
-                                    if (paidStkRd != null)
-                                    {
-                                        ParsePaidSticker(cmt.addChatItemAction.item.liveChatPaidStickerRenderer, paidStkRd);
-                                    }
-                                    else
-                                    {
-                                        dynamic replacetxtMsgRd = JsonHelper.TryGetValueByXPath(commentActions[i],
-                                            "replaceChatItemAction.replacementItem.liveChatTextMessageRenderer", null);
-                                        if (replacetxtMsgRd != null)
-                                        {
-                                            ParseTextMessage(cmt.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer, replacetxtMsgRd);
-                                        }
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    continue;
                 }
 
-                ret.Add(cmt);
+                bool matchedAction = false;
+                List<string> unknownActionKeys = null;
+
+                foreach (JProperty prop in actionObj.Properties())
+                {
+                    if (_ignoredActionMetadataKeys.Contains(prop.Name))
+                    {
+                        continue;
+                    }
+
+                    Func<JObject, CommentData> actionHandler;
+                    if (_actionDispatchTable.TryGetValue(prop.Name, out actionHandler))
+                    {
+                        matchedAction = true;
+                        JObject payload = prop.Value as JObject;
+                        if (payload != null)
+                        {
+                            CommentData cmt = actionHandler(payload);
+                            if (cmt != null)
+                            {
+                                ret.Add(cmt);
+                            }
+                        }
+                        break;
+                    }
+
+                    if (unknownActionKeys == null)
+                    {
+                        unknownActionKeys = new List<string>();
+                    }
+                    unknownActionKeys.Add(prop.Name);
+                }
+
+                if (!matchedAction && unknownActionKeys != null)
+                {
+                    foreach (string unknownKey in unknownActionKeys)
+                    {
+                        LogUnknownKey("action", unknownKey);
+                    }
+                }
             }
             return ret;
+        }
+
+        /// <summary>
+        /// 解析 addChatItemAction，依 item 下實際存在的 renderer/viewModel key 分派
+        /// </summary>
+        private CommentData ParseAddChatItemAction(JObject actionPayload)
+        {
+            JObject itemObj = actionPayload["item"] as JObject;
+            if (itemObj == null)
+            {
+                LogUnknownKey("addChatItemAction", "missing_item");
+                return null;
+            }
+
+            List<string> unknownRendererKeys = null;
+            foreach (JProperty prop in itemObj.Properties())
+            {
+                Action<CommentData, JToken> rendererHandler;
+                if (_addItemRendererDispatchTable.TryGetValue(prop.Name, out rendererHandler))
+                {
+                    CommentData cmt = new CommentData();
+                    cmt.addChatItemAction.clientId = Convert.ToString(JsonHelper.TryGetValue(actionPayload, "clientId", ""));
+                    rendererHandler(cmt, prop.Value);
+                    return cmt;
+                }
+
+                if (unknownRendererKeys == null)
+                {
+                    unknownRendererKeys = new List<string>();
+                }
+                unknownRendererKeys.Add(prop.Name);
+            }
+
+            if (unknownRendererKeys != null)
+            {
+                foreach (string unknownKey in unknownRendererKeys)
+                {
+                    LogUnknownKey("addChatItemAction.item", unknownKey);
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 解析 replaceChatItemAction，修正既有被無條件略過的 bug 並標記為已編輯
+        /// </summary>
+        private CommentData ParseReplaceChatItemAction(JObject actionPayload)
+        {
+            string targetItemId = Convert.ToString(JsonHelper.TryGetValue(actionPayload, "targetItemId", ""));
+            JObject replacementItemObj = actionPayload["replacementItem"] as JObject;
+            if (replacementItemObj == null)
+            {
+                LogUnknownKey("replaceChatItemAction", "missing_replacementItem");
+                return null;
+            }
+
+            List<string> unknownRendererKeys = null;
+            foreach (JProperty prop in replacementItemObj.Properties())
+            {
+                Action<CommentData, JToken> rendererHandler;
+                if (_replaceItemRendererDispatchTable.TryGetValue(prop.Name, out rendererHandler))
+                {
+                    CommentData cmt = new CommentData();
+                    cmt.replaceChatItemAction.targetItemId = targetItemId;
+                    cmt.IsEdited = true;
+                    rendererHandler(cmt, prop.Value);
+                    return cmt;
+                }
+
+                if (unknownRendererKeys == null)
+                {
+                    unknownRendererKeys = new List<string>();
+                }
+                unknownRendererKeys.Add(prop.Name);
+            }
+
+            if (unknownRendererKeys != null)
+            {
+                foreach (string unknownKey in unknownRendererKeys)
+                {
+                    LogUnknownKey("replaceChatItemAction.replacementItem", unknownKey);
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 解析 removeChatItemAction，取出 targetItemId 並標記為已刪除
+        /// </summary>
+        private CommentData ParseRemoveChatItemAction(JObject actionPayload)
+        {
+            string targetItemId = Convert.ToString(JsonHelper.TryGetValue(actionPayload, "targetItemId", ""));
+            if (String.IsNullOrEmpty(targetItemId))
+            {
+                LogUnknownKey("removeChatItemAction", "missing_targetItemId");
+                return null;
+            }
+
+            CommentData cmt = new CommentData();
+            cmt.removeChatItemAction.targetItemId = targetItemId;
+            cmt.IsDeleted = true;
+            return cmt;
+        }
+
+        /// <summary>
+        /// 解析新版 ViewModel 格式的禮物訊息 (giftMessageViewModel)
+        /// </summary>
+        private void ParseGiftMessageViewModel(GiftMessageViewModel giftMsgVm, dynamic giftVmData)
+        {
+            giftMsgVm.id = Convert.ToString(JsonHelper.TryGetValue(giftVmData, "id", ""));
+
+            long timestampUsec = Convert.ToInt64(JsonHelper.TryGetValue(giftVmData, "timestampUsec", 0));
+            if (timestampUsec <= 0)
+            {
+                timestampUsec = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() * 1000L;
+            }
+            giftMsgVm.timestampUsec = timestampUsec;
+
+            giftMsgVm.authorName.content = Convert.ToString(JsonHelper.TryGetValueByXPath(giftVmData, "authorName.content", "")).Trim();
+            giftMsgVm.text.content = Convert.ToString(JsonHelper.TryGetValueByXPath(giftVmData, "text.content", ""));
+            giftMsgVm.giftImageA11yLabel = Convert.ToString(JsonHelper.TryGetValue(giftVmData, "giftImageA11yLabel", ""));
+
+            giftMsgVm.authorAvatar.avatarViewModel.avatarImageSize = Convert.ToString(
+                JsonHelper.TryGetValueByXPath(giftVmData, "authorAvatar.avatarViewModel.avatarImageSize", ""));
+            giftMsgVm.authorAvatar.avatarViewModel.image.sources = ParseImageSources(
+                JsonHelper.TryGetValueByXPath(giftVmData, "authorAvatar.avatarViewModel.image.sources", null));
+            giftMsgVm.giftImage.sources = ParseImageSources(
+                JsonHelper.TryGetValueByXPath(giftVmData, "giftImage.sources", null));
+        }
+
+        /// <summary>
+        /// 解析 ViewModel 圖片 sources 陣列，並將協定相對網址 (//...) 補齊為 https:
+        /// </summary>
+        private List<ImageSource> ParseImageSources(dynamic sourcesData)
+        {
+            List<ImageSource> ret = new List<ImageSource>();
+            if (sourcesData == null)
+            {
+                return ret;
+            }
+
+            for (int i = 0; i < sourcesData.Count; i++)
+            {
+                string url = Convert.ToString(JsonHelper.TryGetValue(sourcesData[i], "url", ""));
+                if (url.StartsWith("//"))
+                {
+                    url = "https:" + url;
+                }
+
+                ImageSource src = new ImageSource();
+                src.url = url;
+                src.width = Convert.ToInt32(JsonHelper.TryGetValue(sourcesData[i], "width", 0));
+                src.height = Convert.ToInt32(JsonHelper.TryGetValue(sourcesData[i], "height", 0));
+                ret.Add(src);
+            }
+
+            return ret;
+        }
+
+        /// <summary>
+        /// 記錄未識別的 action 或 renderer key，便於日後發現新類型
+        /// </summary>
+        private void LogUnknownKey(string category, string key)
+        {
+            Debug.WriteLine(String.Format("[ParseComment] 未識別的 {0}: {1}", category, key));
+#if DEBUG
+            WriteLiveChatJsonLog(JsonConvert.SerializeObject(new { category = category, key = key }), "unknown");
+#endif
         }
 
         /// <summary>

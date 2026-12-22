@@ -34,6 +34,39 @@ namespace KomeTube.ViewModel
         #region Public Member
 
         /// <summary>
+        /// 取得留言唯一識別碼 (對應 YouTube item id)
+        /// </summary>
+        public String ItemId
+        {
+            get
+            {
+                return _data.ItemId;
+            }
+        }
+
+        /// <summary>
+        /// 取得該筆留言是否已被標記為刪除
+        /// </summary>
+        public bool IsDeleted
+        {
+            get
+            {
+                return _data.IsDeleted;
+            }
+        }
+
+        /// <summary>
+        /// 取得該筆留言是否來自或已被 replaceChatItemAction 編輯更新
+        /// </summary>
+        public bool IsEdited
+        {
+            get
+            {
+                return _data.IsEdited;
+            }
+        }
+
+        /// <summary>
         /// 取得留言時間
         /// <para>若要使用格式化後的留言時間字串請使用DateTimeText</para>
         /// </summary>
@@ -69,6 +102,11 @@ namespace KomeTube.ViewModel
                 else if (_data.addChatItemAction.item.IsPaidSticker)
                 {
                     double timeStamp = (double)_data.addChatItemAction.item.liveChatPaidStickerRenderer.timestampUsec / 1000000.0;
+                    _dateTime = new DateTime(1970, 1, 1).AddSeconds(timeStamp).ToLocalTime();
+                }
+                else if (_data.addChatItemAction.item.IsGiftMessage)
+                {
+                    double timeStamp = (double)_data.addChatItemAction.item.giftMessageViewModel.timestampUsec / 1000000.0;
                     _dateTime = new DateTime(1970, 1, 1).AddSeconds(timeStamp).ToLocalTime();
                 }
                 else if (_data.replaceChatItemAction.replacementItem.IsReplace)
@@ -123,6 +161,10 @@ namespace KomeTube.ViewModel
                 else if (_data.addChatItemAction.item.IsPaidSticker)
                 {
                     return _data.addChatItemAction.item.liveChatPaidStickerRenderer.authorName.simpleText;
+                }
+                else if (_data.addChatItemAction.item.IsGiftMessage)
+                {
+                    return _data.addChatItemAction.item.giftMessageViewModel.authorName.content;
                 }
                 else if (_data.replaceChatItemAction.replacementItem.IsReplace)
                 {
@@ -183,6 +225,10 @@ namespace KomeTube.ViewModel
                         ret += badge.tooltip + " ";
                     }
                 }
+                else if (_data.addChatItemAction.item.IsGiftMessage)
+                {
+                    return "";
+                }
                 else if (_data.replaceChatItemAction.replacementItem.IsReplace)
                 {
                     foreach (var badge in _data.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.authorBadges)
@@ -215,35 +261,36 @@ namespace KomeTube.ViewModel
             get
             {
                 string msgText = "";
+                string result = "";
                 if (_data.addChatItemAction.item.IsPaidMessage)
                 {
                     msgText = FormatMessageText(_data.addChatItemAction.item.liveChatPaidMessageRenderer.message);
                     _data.addChatItemAction.item.liveChatPaidMessageRenderer.message.simpleText = msgText;
 
-                    return String.Format("{0} {1}",
+                    result = String.Format("{0} {1}",
                         _data.addChatItemAction.item.liveChatPaidMessageRenderer.purchaseAmountText.simpleText,
                         _data.addChatItemAction.item.liveChatPaidMessageRenderer.message.simpleText);
                 }
                 else if (_data.addChatItemAction.item.IsNewMembership)
                 {
-                    return Membership;
+                    result = Membership;
                 }
                 else if (_data.addChatItemAction.item.IsMembershipItem)
                 {
                     msgText = FormatMessageText(_data.addChatItemAction.item.liveChatMembershipItemRenderer.message);
                     _data.addChatItemAction.item.liveChatMembershipItemRenderer.message.simpleText = msgText;
 
-                    return String.Format("{0} {1}",
+                    result = String.Format("{0} {1}",
                         Membership,
                         _data.addChatItemAction.item.liveChatMembershipItemRenderer.message.simpleText);
                 }
                 else if (_data.addChatItemAction.item.IsGiftRedemption)
                 {
-                    return GiftRedemption;
+                    result = GiftRedemption;
                 }
                 else if (_data.addChatItemAction.item.IsGiftPurchase)
                 {
-                    return String.Format("{0} {1}",
+                    result = String.Format("{0} {1}",
                         _data.addChatItemAction.item.liveChatSponsorshipsGiftPurchaseAnnouncementRenderer.header.liveChatSponsorshipsHeaderRenderer.authorName.simpleText,
                         GiftPurchase);
                 }
@@ -251,24 +298,35 @@ namespace KomeTube.ViewModel
                 {
                     msgText = FormatStickerImage(_data.addChatItemAction.item.liveChatPaidStickerRenderer.sticker);
 
-                    return String.Format("{0} {1}",
+                    result = String.Format("{0} {1}",
                         _data.addChatItemAction.item.liveChatPaidStickerRenderer.purchaseAmountText.simpleText,
                         msgText);
+                }
+                else if (_data.addChatItemAction.item.IsGiftMessage)
+                {
+                    GiftMessageViewModel giftVm = _data.addChatItemAction.item.giftMessageViewModel;
+                    string giftImg = FormatGiftImage(giftVm.giftImage, giftVm.giftImageA11yLabel);
+                    string text = giftVm.text.content ?? "";
+                    result = String.IsNullOrEmpty(giftImg)
+                        ? text
+                        : String.Format("{0} {1}", text, giftImg).Trim();
                 }
                 else if (_data.replaceChatItemAction.replacementItem.IsReplace)
                 {
                     msgText = FormatMessageText(_data.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.message);
                     _data.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.message.simpleText = msgText;
 
-                    return _data.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.message.simpleText;
+                    result = _data.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.message.simpleText;
                 }
                 else
                 {
                     msgText = FormatMessageText(_data.addChatItemAction.item.liveChatTextMessageRenderer.message);
                     _data.addChatItemAction.item.liveChatTextMessageRenderer.message.simpleText = msgText;
 
-                    return _data.addChatItemAction.item.liveChatTextMessageRenderer.message.simpleText;
+                    result = _data.addChatItemAction.item.liveChatTextMessageRenderer.message.simpleText;
                 }
+
+                return ApplyStatusPrefix(result);
             }
         }
 
@@ -280,20 +338,31 @@ namespace KomeTube.ViewModel
             get
             {
                 string content = "";
+                string result = "";
                 if (_data.addChatItemAction.item.IsPaidMessage)
                 {
                     content = FormatContentMessage(_data.addChatItemAction.item.liveChatPaidMessageRenderer.message);
 
-                    return String.Format("{0} {1}",
+                    result = String.Format("{0} {1}",
                         _data.addChatItemAction.item.liveChatPaidMessageRenderer.purchaseAmountText.simpleText,
                         content);
+                }
+                else if (_data.addChatItemAction.item.IsGiftMessage)
+                {
+                    result = _data.addChatItemAction.item.giftMessageViewModel.text.content ?? "";
+                }
+                else if (_data.replaceChatItemAction.replacementItem.IsReplace)
+                {
+                    result = FormatContentMessage(_data.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.message);
                 }
                 else
                 {
                     content = FormatContentMessage(_data.addChatItemAction.item.liveChatTextMessageRenderer.message);
 
-                    return content;
+                    result = content;
                 }
+
+                return ApplyStatusPrefix(result);
             }
         }
 
@@ -363,13 +432,20 @@ namespace KomeTube.ViewModel
                 {
                     return _data.addChatItemAction.item.liveChatPaidStickerRenderer.authorPhoto.thumbnails[0].url;
                 }
+                else if (_data.addChatItemAction.item.IsGiftMessage)
+                {
+                    List<ImageSource> sources = _data.addChatItemAction.item.giftMessageViewModel.authorAvatar.avatarViewModel.image.sources;
+                    return (sources != null && sources.Count > 0) ? sources[0].url : null;
+                }
                 else if (_data.replaceChatItemAction.replacementItem.IsReplace)
                 {
-                    return _data.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.authorPhoto.thumbnails[0].url;
+                    List<Thumbnails> thumbs = _data.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.authorPhoto.thumbnails;
+                    return (thumbs != null && thumbs.Count > 0) ? thumbs[0].url : null;
                 }
                 else
                 {
-                    return _data.addChatItemAction.item.liveChatTextMessageRenderer.authorPhoto.thumbnails[0].url;
+                    List<Thumbnails> thumbs = _data.addChatItemAction.item.liveChatTextMessageRenderer.authorPhoto.thumbnails;
+                    return (thumbs != null && thumbs.Count > 0) ? thumbs[0].url : null;
                 }
             }
         }
@@ -400,6 +476,10 @@ namespace KomeTube.ViewModel
                 else if (_data.addChatItemAction.item.IsPaidSticker)
                 {
                     return _data.addChatItemAction.item.liveChatPaidStickerRenderer.authorExternalChannelId;
+                }
+                else if (_data.addChatItemAction.item.IsGiftMessage)
+                {
+                    return "";
                 }
                 else if (_data.replaceChatItemAction.replacementItem.IsReplace)
                 {
@@ -503,6 +583,11 @@ namespace KomeTube.ViewModel
         {
             get
             {
+                if (String.IsNullOrEmpty(this.AuthorID))
+                {
+                    return "";
+                }
+
                 string url = @"https://www.youtube.com/channel/" + this.AuthorID;
                 return url;
             }
@@ -525,6 +610,57 @@ namespace KomeTube.ViewModel
         }
 
         #endregion Public Member
+
+        #region Public Method
+
+        /// <summary>
+        /// 標記該筆留言已被刪除（不從清單移除，以保留投票/猜謎等既有引用）
+        /// </summary>
+        public void MarkAsDeleted()
+        {
+            if (!_data.IsDeleted)
+            {
+                _data.IsDeleted = true;
+                OnPropertyChanged(nameof(this.IsDeleted));
+                OnPropertyChanged(nameof(this.Message));
+                OnPropertyChanged(nameof(this.ContentMessage));
+            }
+        }
+
+        /// <summary>
+        /// 以 replaceChatItemAction 的新資料原地更新此留言，並標記為已編輯
+        /// </summary>
+        public void ApplyReplacement(CommentData replacementData)
+        {
+            if (replacementData == null)
+            {
+                return;
+            }
+
+            bool wasDeleted = _data.IsDeleted;
+            _data = replacementData;
+            _data.IsEdited = true;
+            if (wasDeleted)
+            {
+                _data.IsDeleted = true;
+            }
+            _dateTime = DateTime.MinValue;
+
+            OnPropertyChanged(nameof(this.ItemId));
+            OnPropertyChanged(nameof(this.Date));
+            OnPropertyChanged(nameof(this.DateTimeText));
+            OnPropertyChanged(nameof(this.AuthorName));
+            OnPropertyChanged(nameof(this.AuthorBadges));
+            OnPropertyChanged(nameof(this.Message));
+            OnPropertyChanged(nameof(this.ContentMessage));
+            OnPropertyChanged(nameof(this.AuthorPhotoUrl));
+            OnPropertyChanged(nameof(this.AuthorID));
+            OnPropertyChanged(nameof(this.AuthorChannelUrl));
+            OnPropertyChanged(nameof(this.IsEdited));
+            OnPropertyChanged(nameof(this.IsDeleted));
+        }
+
+        #endregion Public Method
 
         #region Command
 
@@ -680,8 +816,47 @@ namespace KomeTube.ViewModel
             return ret;
         }
 
+        private string ApplyStatusPrefix(string text)
+        {
+            string ret = text ?? "";
+            if (_data.IsEdited)
+            {
+                ret = "[已編輯] " + ret;
+            }
+            if (_data.IsDeleted)
+            {
+                ret = "[已刪除] " + ret;
+            }
+            return ret;
+        }
+
+        private string FormatGiftImage(ViewModelImage image, string a11yLabel)
+        {
+            if (image == null || image.sources == null || image.sources.Count == 0)
+            {
+                return "";
+            }
+
+            ImageSource src = image.sources[0];
+            if (src == null || String.IsNullOrEmpty(src.url))
+            {
+                return "";
+            }
+
+            int w = src.width > 0 ? Math.Min(src.width, 40) : 40;
+            int h = src.height > 0 ? Math.Min(src.height, 40) : 40;
+            string label = a11yLabel ?? "";
+
+            return $"[img title='{label}' source='{src.url}' width={w} height={h}]";
+        }
+
         private void OpenAuthorChannelUrl()
         {
+            if (String.IsNullOrEmpty(this.AuthorChannelUrl))
+            {
+                return;
+            }
+
             System.Diagnostics.Process.Start(this.AuthorChannelUrl);
         }
 

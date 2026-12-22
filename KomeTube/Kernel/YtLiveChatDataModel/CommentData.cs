@@ -326,6 +326,68 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
         public Header header { get; set; }
     }
 
+    public class ViewModelText
+    {
+        public string content { get; set; }
+    }
+
+    public class ImageSource
+    {
+        public string url { get; set; }
+        public int width { get; set; }
+        public int height { get; set; }
+    }
+
+    public class ViewModelImage
+    {
+        public ViewModelImage()
+        {
+            this.sources = new List<ImageSource>();
+        }
+
+        public List<ImageSource> sources { get; set; }
+    }
+
+    public class AvatarViewModel
+    {
+        public AvatarViewModel()
+        {
+            this.image = new ViewModelImage();
+        }
+
+        public ViewModelImage image { get; set; }
+        public string avatarImageSize { get; set; }
+    }
+
+    public class AuthorAvatar
+    {
+        public AuthorAvatar()
+        {
+            this.avatarViewModel = new AvatarViewModel();
+        }
+
+        public AvatarViewModel avatarViewModel { get; set; }
+    }
+
+    public class GiftMessageViewModel
+    {
+        public GiftMessageViewModel()
+        {
+            this.authorName = new ViewModelText();
+            this.text = new ViewModelText();
+            this.authorAvatar = new AuthorAvatar();
+            this.giftImage = new ViewModelImage();
+        }
+
+        public string id { get; set; }
+        public long timestampUsec { get; set; }
+        public ViewModelText authorName { get; set; }
+        public ViewModelText text { get; set; }
+        public AuthorAvatar authorAvatar { get; set; }
+        public ViewModelImage giftImage { get; set; }
+        public string giftImageA11yLabel { get; set; }
+    }
+
     public class Item
     {
         public Item()
@@ -336,6 +398,7 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
             this.liveChatSponsorshipsGiftRedemptionAnnouncementRenderer = new LiveChatSponsorshipsGiftRedemptionAnnouncementRenderer();
             this.liveChatSponsorshipsGiftPurchaseAnnouncementRenderer = new LiveChatSponsorshipsGiftPurchaseAnnouncementRenderer();
             this.liveChatPaidStickerRenderer = new LiveChatPaidStickerRenderer();
+            this.giftMessageViewModel = new GiftMessageViewModel();
         }
 
         public LiveChatTextMessageRenderer liveChatTextMessageRenderer { get; set; }
@@ -344,6 +407,7 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
         public LiveChatSponsorshipsGiftRedemptionAnnouncementRenderer liveChatSponsorshipsGiftRedemptionAnnouncementRenderer { get; set; }
         public LiveChatSponsorshipsGiftPurchaseAnnouncementRenderer liveChatSponsorshipsGiftPurchaseAnnouncementRenderer { get; set; }
         public LiveChatPaidStickerRenderer liveChatPaidStickerRenderer { get; set; }
+        public GiftMessageViewModel giftMessageViewModel { get; set; }
 
         public bool IsPaidMessage
         {
@@ -418,6 +482,15 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
                 return false;
             }
         }
+
+        public bool IsGiftMessage
+        {
+            get
+            {
+                return !string.IsNullOrEmpty(giftMessageViewModel.id)
+                    || !string.IsNullOrEmpty(giftMessageViewModel.text.content);
+            }
+        }
     }
 
     public class ReplacementItem : Item
@@ -426,12 +499,9 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
         {
             get
             {
-                if (liveChatTextMessageRenderer.message.simpleText != null
-                    && liveChatTextMessageRenderer.message.simpleText != "")
-                {
-                    return true;
-                }
-                return false;
+                return !string.IsNullOrEmpty(liveChatTextMessageRenderer.id)
+                    || liveChatTextMessageRenderer.message.runs.Count >= 1
+                    || !string.IsNullOrEmpty(liveChatTextMessageRenderer.message.simpleText);
             }
         }
     }
@@ -458,19 +528,83 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
         public string targetItemId { get; set; }
     }
 
+    public class RemoveChatItemAction
+    {
+        public string targetItemId { get; set; }
+    }
+
     public class CommentData
     {
         public CommentData()
         {
             this.addChatItemAction = new AddChatItemAction();
             this.replaceChatItemAction = new ReplaceChatItemAction();
+            this.removeChatItemAction = new RemoveChatItemAction();
         }
 
         public AddChatItemAction addChatItemAction { get; set; }
         public ReplaceChatItemAction replaceChatItemAction { get; set; }
+        public RemoveChatItemAction removeChatItemAction { get; set; }
+
+        public bool IsRemoveAction
+        {
+            get
+            {
+                return !string.IsNullOrEmpty(this.removeChatItemAction.targetItemId);
+            }
+        }
+
+        public bool IsDeleted { get; set; }
+
+        public bool IsEdited { get; set; }
+
+        public string ItemId
+        {
+            get
+            {
+                if (this.addChatItemAction.item.IsPaidMessage)
+                {
+                    return this.addChatItemAction.item.liveChatPaidMessageRenderer.id;
+                }
+                else if (this.addChatItemAction.item.IsNewMembership || this.addChatItemAction.item.IsMembershipItem)
+                {
+                    return this.addChatItemAction.item.liveChatMembershipItemRenderer.id;
+                }
+                else if (this.addChatItemAction.item.IsGiftRedemption)
+                {
+                    return this.addChatItemAction.item.liveChatSponsorshipsGiftRedemptionAnnouncementRenderer.id;
+                }
+                else if (this.addChatItemAction.item.IsGiftPurchase)
+                {
+                    return this.addChatItemAction.item.liveChatSponsorshipsGiftPurchaseAnnouncementRenderer.id;
+                }
+                else if (this.addChatItemAction.item.IsPaidSticker)
+                {
+                    return this.addChatItemAction.item.liveChatPaidStickerRenderer.id;
+                }
+                else if (this.addChatItemAction.item.IsGiftMessage)
+                {
+                    return this.addChatItemAction.item.giftMessageViewModel.id;
+                }
+                else if (this.replaceChatItemAction.replacementItem.IsReplace)
+                {
+                    string repId = this.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.id;
+                    return !string.IsNullOrEmpty(repId) ? repId : this.replaceChatItemAction.targetItemId;
+                }
+                else
+                {
+                    return this.addChatItemAction.item.liveChatTextMessageRenderer.id;
+                }
+            }
+        }
 
         public override string ToString()
         {
+            if (this.IsRemoveAction)
+            {
+                return String.Format("[Remove:{0}]", this.removeChatItemAction.targetItemId);
+            }
+
             String ret = String.Format("{0}:{1}",
                 this.addChatItemAction.item.liveChatTextMessageRenderer.authorName.simpleText,
                 this.addChatItemAction.item.liveChatTextMessageRenderer.message.simpleText);
@@ -504,12 +638,25 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
                 ret += String.Format(" {0}",
                     this.addChatItemAction.item.liveChatPaidStickerRenderer.purchaseAmountText.simpleText);
             }
-            if (this.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.authorName.simpleText != ""
-                && this.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.message.simpleText != "")
+            if (this.addChatItemAction.item.IsGiftMessage)
+            {
+                ret += String.Format(" {0}:{1}",
+                    this.addChatItemAction.item.giftMessageViewModel.authorName.content,
+                    this.addChatItemAction.item.giftMessageViewModel.text.content);
+            }
+            if (this.replaceChatItemAction.replacementItem.IsReplace)
             {
                 ret += String.Format("{0}:{1}",
                     this.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.authorName.simpleText,
                     this.replaceChatItemAction.replacementItem.liveChatTextMessageRenderer.message.simpleText);
+            }
+            if (this.IsEdited)
+            {
+                ret = "[已編輯] " + ret;
+            }
+            if (this.IsDeleted)
+            {
+                ret = "[已刪除] " + ret;
             }
             return ret;
         }

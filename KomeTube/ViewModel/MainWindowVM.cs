@@ -33,6 +33,11 @@ namespace KomeTube.ViewModel
         /// </summary>
         private Dictionary<String, String> _authorTable;
 
+        /// <summary>
+        /// Key:YouTube item ID, Value:CommentVM
+        /// </summary>
+        private Dictionary<String, CommentVM> _commentIdTable;
+
         private String _statusText;
         private String _errText;
 
@@ -59,6 +64,7 @@ namespace KomeTube.ViewModel
             _puzzleCenterVM = null;
             _assessmentCenterVM = null;
             _authorTable = new Dictionary<string, string>();
+            _commentIdTable = new Dictionary<string, CommentVM>();
             _isStopped = true;
 
             _cmtLoader.OnStatusChanged += On_CommetLoader_StatusChanged;
@@ -232,7 +238,11 @@ namespace KomeTube.ViewModel
         /// </summary>
         public void Start()
         {
-            _commentColle.Clear();
+            lock (_lockCommentColleObj)
+            {
+                _commentColle.Clear();
+                _commentIdTable.Clear();
+            }
             _authorTable.Clear();
             this.ErrorText = null;
             _cmtLoader.Start(this.VideoUrl);
@@ -403,13 +413,73 @@ namespace KomeTube.ViewModel
             {
                 foreach (CommentData cmt in lsComments)
                 {
+                    //處理刪除留言事件：標記既有留言為已刪除，不從清單移除亦不新增空白列
+                    if (cmt.IsRemoveAction)
+                    {
+                        string targetItemId = cmt.removeChatItemAction.targetItemId;
+                        CommentVM targetVm = null;
+                        lock (_lockCommentColleObj)
+                        {
+                            _commentIdTable.TryGetValue(targetItemId, out targetVm);
+                        }
+
+                        if (targetVm != null)
+                        {
+                            targetVm.MarkAsDeleted();
+                        }
+                        else
+                        {
+                            Debug.WriteLine(String.Format("[On_CommentLoader_CommentsReceive] removeChatItemAction 找不到對應留言 targetItemId={0}", targetItemId));
+                        }
+                        continue;
+                    }
+
+                    //處理替換/編輯留言事件：若目標存在則原地更新，否則作為新留言加入
+                    if (cmt.replaceChatItemAction.replacementItem.IsReplace)
+                    {
+                        string targetItemId = cmt.replaceChatItemAction.targetItemId;
+                        CommentVM targetVm = null;
+                        if (!String.IsNullOrEmpty(targetItemId))
+                        {
+                            lock (_lockCommentColleObj)
+                            {
+                                _commentIdTable.TryGetValue(targetItemId, out targetVm);
+                            }
+                        }
+
+                        if (targetVm != null)
+                        {
+                            targetVm.ApplyReplacement(cmt);
+                            if (!String.IsNullOrEmpty(targetVm.ItemId))
+                            {
+                                lock (_lockCommentColleObj)
+                                {
+                                    _commentIdTable[targetVm.ItemId] = targetVm;
+                                }
+                            }
+                            continue;
+                        }
+                    }
+
                     //將留言加入留言集合中
                     CommentVM vm = new CommentVM(cmt);
-                    _commentColle.Add(vm);
+                    lock (_lockCommentColleObj)
+                    {
+                        _commentColle.Add(vm);
+                        if (!String.IsNullOrEmpty(vm.ItemId))
+                        {
+                            _commentIdTable[vm.ItemId] = vm;
+                        }
+                        if (cmt.replaceChatItemAction.replacementItem.IsReplace
+                            && !String.IsNullOrEmpty(cmt.replaceChatItemAction.targetItemId))
+                        {
+                            _commentIdTable[cmt.replaceChatItemAction.targetItemId] = vm;
+                        }
+                    }
                     this.TotalCommentCount = _commentColle.Count;
 
-                    //紀錄留言者ID供人數統計
-                    if (!_authorTable.ContainsKey(vm.AuthorID))
+                    //紀錄留言者ID供人數統計（部分新格式如 giftMessageViewModel 不含 channelId）
+                    if (!String.IsNullOrEmpty(vm.AuthorID) && !_authorTable.ContainsKey(vm.AuthorID))
                     {
                         _authorTable.Add(vm.AuthorID, vm.AuthorName);
                         this.TotalAuthorCount = _authorTable.Keys.Count;
