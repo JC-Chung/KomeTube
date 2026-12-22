@@ -9,6 +9,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Text.RegularExpressions;
+using System.IO;
 
 using Newtonsoft;
 using Newtonsoft.Json;
@@ -34,6 +35,15 @@ namespace KomeTube.Kernel
         private Task _mainTask;
         private CancellationTokenSource _mainTaskCancelTS;
 
+#if DEBUG
+        /// <summary>
+        /// Debug 用：是否將 get_live_chat 原始 JSON 回應寫入 logs。
+        /// </summary>
+        private static readonly bool EnableLiveChatJsonLog = true;
+        private static readonly Object _liveChatJsonLogLock = new object();
+        private readonly String _liveChatJsonLogPath;
+#endif
+
         #endregion Private Member
 
         #region Constructor
@@ -42,6 +52,12 @@ namespace KomeTube.Kernel
         {
             _videoUrl = "";
             _lockContinuation = new object();
+#if DEBUG
+            _liveChatJsonLogPath = Path.Combine(
+                AppDomain.CurrentDomain.BaseDirectory,
+                "logs",
+                String.Format("livechat_{0}.jsonl", DateTime.Now.ToString("yyyyMMdd_HHmmss")));
+#endif
         }
 
         #endregion Constructor
@@ -320,6 +336,9 @@ namespace KomeTube.Kernel
                 _innerContextData.continuation = continuation;
 
                 var actions = jsonData["contents"]["liveChatRenderer"]["actions"];
+#if DEBUG
+                WriteLiveChatJsonLog(actions == null ? "null" : JsonConvert.SerializeObject(actions), "initial");
+#endif
                 initComments = ParseComment(actions);
             }
             catch (Exception e)
@@ -439,6 +458,9 @@ namespace KomeTube.Kernel
 
                     HttpResponseMessage respMsg = client.PostAsync(chatUrl, dataContent).Result;
                     resp = respMsg.Content.ReadAsStringAsync().Result;
+#if DEBUG
+                    WriteLiveChatJsonLog(resp, "polling");
+#endif
 
                     //解析continuation供下次取得留言使用
                     dynamic jsonData = JsonConvert.DeserializeObject<Dictionary<String, dynamic>>(resp);
@@ -465,6 +487,66 @@ namespace KomeTube.Kernel
 
             return ret;
         }
+
+#if DEBUG
+        /// <summary>
+        /// 將聊天室原始 JSON 以 JSONL 格式附加寫入 log，並加上 source 欄位。寫入失敗不影響後續解析。
+        /// </summary>
+        /// <param name="json">原始 JSON 字串</param>
+        /// <param name="source">紀錄來源，initial 或 polling</param>
+        private void WriteLiveChatJsonLog(String json, String source)
+        {
+            if (!EnableLiveChatJsonLog)
+            {
+                return;
+            }
+
+            if (json == null)
+            {
+                json = "";
+            }
+
+            try
+            {
+                String logDir = Path.GetDirectoryName(_liveChatJsonLogPath);
+                if (!Directory.Exists(logDir))
+                {
+                    Directory.CreateDirectory(logDir);
+                }
+
+                String payload = json.Replace("\r", "").Replace("\n", "").Trim();
+                String line;
+                if (payload.StartsWith("{") && payload.EndsWith("}"))
+                {
+                    if (payload == "{}")
+                    {
+                        line = String.Format("{{\"source\":\"{0}\"}}", source);
+                    }
+                    else
+                    {
+                        line = String.Format("{{\"source\":\"{0}\",{1}", source, payload.Substring(1));
+                    }
+                }
+                else if (payload.StartsWith("[") && payload.EndsWith("]"))
+                {
+                    line = String.Format("{{\"source\":\"{0}\",\"actions\":{1}}}", source, payload);
+                }
+                else
+                {
+                    line = String.Format("{{\"source\":\"{0}\",\"data\":{1}}}", source, JsonConvert.SerializeObject(payload));
+                }
+
+                lock (_liveChatJsonLogLock)
+                {
+                    File.AppendAllText(_liveChatJsonLogPath, line + Environment.NewLine, new UTF8Encoding(false));
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.WriteLine(String.Format("[WriteLiveChatJsonLog] 寫入 livechat JSON log 失敗. Exception:{0}", e.Message));
+            }
+        }
+#endif
 
         /// <summary>
         /// 解析留言資訊
