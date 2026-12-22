@@ -99,6 +99,7 @@ namespace KomeTube.Kernel
                 { "addChatItemAction", ParseAddChatItemAction },
                 { "replaceChatItemAction", ParseReplaceChatItemAction },
                 { "removeChatItemAction", ParseRemoveChatItemAction },
+                { "removeChatItemByAuthorAction", ParseRemoveChatItemByAuthorAction },
             };
 
             _addItemRendererDispatchTable = new Dictionary<string, Action<CommentData, JToken>>
@@ -968,6 +969,23 @@ namespace KomeTube.Kernel
             CommentData cmt = new CommentData();
             cmt.removeChatItemAction.targetItemId = targetItemId;
             cmt.IsDeleted = true;
+            return cmt;
+        }
+
+        /// <summary>
+        /// 解析 removeChatItemByAuthorAction，取出被封鎖作者的 externalChannelId
+        /// </summary>
+        private CommentData ParseRemoveChatItemByAuthorAction(JObject actionPayload)
+        {
+            string externalChannelId = Convert.ToString(JsonHelper.TryGetValue(actionPayload, "externalChannelId", ""));
+            if (String.IsNullOrEmpty(externalChannelId))
+            {
+                LogUnknownKey("removeChatItemByAuthorAction", "missing_externalChannelId");
+                return null;
+            }
+
+            CommentData cmt = new CommentData();
+            cmt.removeChatItemByAuthorAction.externalChannelId = externalChannelId;
             return cmt;
         }
 

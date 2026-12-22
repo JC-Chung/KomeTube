@@ -434,6 +434,36 @@ namespace KomeTube.ViewModel
                         continue;
                     }
 
+                    //處理依作者刪除留言事件：標記該作者所有既有留言為已刪除
+                    if (cmt.IsRemoveByAuthorAction)
+                    {
+                        string authorChannelId = cmt.removeChatItemByAuthorAction.externalChannelId;
+                        List<CommentVM> authorComments = new List<CommentVM>();
+                        lock (_lockCommentColleObj)
+                        {
+                            foreach (CommentVM existingVm in _commentColle)
+                            {
+                                if (!existingVm.IsDeleted && existingVm.AuthorID == authorChannelId)
+                                {
+                                    authorComments.Add(existingVm);
+                                }
+                            }
+                        }
+
+                        if (authorComments.Count > 0)
+                        {
+                            foreach (CommentVM existingVm in authorComments)
+                            {
+                                existingVm.MarkAsDeleted();
+                            }
+                        }
+                        else
+                        {
+                            Debug.WriteLine(String.Format("[On_CommentLoader_CommentsReceive] removeChatItemByAuthorAction 找不到對應留言 externalChannelId={0}", authorChannelId));
+                        }
+                        continue;
+                    }
+
                     //處理替換/編輯留言事件：若目標存在則原地更新，否則作為新留言加入
                     if (cmt.replaceChatItemAction.replacementItem.IsReplace)
                     {

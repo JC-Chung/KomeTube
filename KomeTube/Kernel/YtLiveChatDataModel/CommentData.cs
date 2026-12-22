@@ -533,6 +533,11 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
         public string targetItemId { get; set; }
     }
 
+    public class RemoveChatItemByAuthorAction
+    {
+        public string externalChannelId { get; set; }
+    }
+
     public class CommentData
     {
         public CommentData()
@@ -540,17 +545,27 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
             this.addChatItemAction = new AddChatItemAction();
             this.replaceChatItemAction = new ReplaceChatItemAction();
             this.removeChatItemAction = new RemoveChatItemAction();
+            this.removeChatItemByAuthorAction = new RemoveChatItemByAuthorAction();
         }
 
         public AddChatItemAction addChatItemAction { get; set; }
         public ReplaceChatItemAction replaceChatItemAction { get; set; }
         public RemoveChatItemAction removeChatItemAction { get; set; }
+        public RemoveChatItemByAuthorAction removeChatItemByAuthorAction { get; set; }
 
         public bool IsRemoveAction
         {
             get
             {
                 return !string.IsNullOrEmpty(this.removeChatItemAction.targetItemId);
+            }
+        }
+
+        public bool IsRemoveByAuthorAction
+        {
+            get
+            {
+                return !string.IsNullOrEmpty(this.removeChatItemByAuthorAction.externalChannelId);
             }
         }
 
@@ -603,6 +618,11 @@ namespace KomeTube.Kernel.YtLiveChatDataModel
             if (this.IsRemoveAction)
             {
                 return String.Format("[Remove:{0}]", this.removeChatItemAction.targetItemId);
+            }
+
+            if (this.IsRemoveByAuthorAction)
+            {
+                return String.Format("[RemoveByAuthor:{0}]", this.removeChatItemByAuthorAction.externalChannelId);
             }
 
             String ret = String.Format("{0}:{1}",
