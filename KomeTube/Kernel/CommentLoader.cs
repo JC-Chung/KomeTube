@@ -75,6 +75,10 @@ namespace KomeTube.Kernel
         private static readonly bool EnableLiveChatJsonLog = true;
         private static readonly Object _liveChatJsonLogLock = new object();
         private readonly String _liveChatJsonLogPath;
+        /// <summary>
+        /// 離線回放期間暫停寫入 livechat JSON log，避免 unknown key 灌爆 logs。
+        /// </summary>
+        private bool _suppressLiveChatJsonLog;
 #endif
 
         #endregion Private Member
@@ -206,6 +210,26 @@ namespace KomeTube.Kernel
                 _mainTaskCancelTS.Cancel();
                 RaiseStatusChanged(CommentLoaderStatus.StopRequested);
             }
+        }
+
+        /// <summary>
+        /// 從 jsonl 檔離線回放留言。每行視為一次 get_live_chat 回應，透過 OnCommentsReceive 送出。
+        /// <para>請監聽OnCommentsReceive事件取得留言列表</para>
+        /// </summary>
+        /// <param name="filePath">jsonl 檔案路徑</param>
+        public void LoadCommentsFromJsonl(String filePath)
+        {
+            if (_mainTask != null
+                && !_mainTask.IsCompleted)
+            {
+                //若任務仍在執行則不再重複啟動
+                return;
+            }
+
+            _mainTaskCancelTS = new CancellationTokenSource();
+            CancellationToken cancellationToken = _mainTaskCancelTS.Token;
+            _mainTask = Task.Run(() => ReplayCommentsFromJsonl(filePath, cancellationToken))
+                .ContinueWith(StartGetCommentsCompleted);
         }
 
         #endregion Public Method
@@ -640,9 +664,8 @@ namespace KomeTube.Kernel
                 WriteLiveChatJsonLog(resp, "polling");
 #endif
 
-                //解析continuation供下次取得留言使用
-                Dictionary<String, dynamic> jsonData = JsonConvert.DeserializeObject<Dictionary<String, dynamic>>(resp);
-                if (jsonData == null)
+                CommentsResult parsed = ParseGetLiveChatResponseJson(resp);
+                if (parsed.Comments == null)
                 {
                     Debug.WriteLine("[GetComments] 無法解析 JSON 回應（結果為 null）");
                     return new CommentsResult
@@ -651,30 +674,11 @@ namespace KomeTube.Kernel
                         Continuation = continuation,
                         TimeoutMs = DefaultPollIntervalMs,
                         ErrorType = GetCommentsErrorType.Transient,
-                        ErrorMessage = "回應 JSON 為空",
+                        ErrorMessage = String.IsNullOrEmpty(parsed.ErrorMessage) ? "回應 JSON 為空" : parsed.ErrorMessage,
                     };
                 }
 
-                dynamic continuationObj = JsonHelper.TryGetValueByXPath(
-                    jsonData,
-                    "continuationContents.liveChatContinuation.continuations.0",
-                    null);
-                dynamic invalidationData = continuationObj != null
-                    ? JsonHelper.TryGetValue(continuationObj, "invalidationContinuationData", null)
-                    : null;
-                dynamic timedData = continuationObj != null
-                    ? JsonHelper.TryGetValue(continuationObj, "timedContinuationData", null)
-                    : null;
-
-                if (invalidationData != null)
-                {
-                    nextContinuation = Convert.ToString(JsonHelper.TryGetValue(invalidationData, "continuation", ""));
-                }
-                if (String.IsNullOrEmpty(nextContinuation) && timedData != null)
-                {
-                    nextContinuation = Convert.ToString(JsonHelper.TryGetValue(timedData, "continuation", ""));
-                }
-
+                nextContinuation = parsed.Continuation;
                 if (String.IsNullOrEmpty(nextContinuation))
                 {
                     Debug.WriteLine("[GetComments] 回應中缺少有效的 timedContinuationData / invalidationContinuationData");
@@ -688,25 +692,8 @@ namespace KomeTube.Kernel
                     };
                 }
 
-                if (timedData != null)
-                {
-                    int parsedTimeoutMs;
-                    object rawTimeoutMs = JsonHelper.TryGetValue(timedData, "timeoutMs", null);
-                    if (rawTimeoutMs != null
-                        && Int32.TryParse(Convert.ToString(rawTimeoutMs), out parsedTimeoutMs)
-                        && parsedTimeoutMs > 0)
-                    {
-                        timeoutMs = parsedTimeoutMs;
-                    }
-                }
-
-                //解析留言資料
-                dynamic commentActions = JsonHelper.TryGetValueByXPath(
-                    jsonData,
-                    "continuationContents.liveChatContinuation.actions",
-                    null);
-                ret = ParseComment(commentActions) ?? new List<CommentData>();
-
+                timeoutMs = parsed.TimeoutMs;
+                ret = parsed.Comments;
                 _innerContextData.continuation = nextContinuation;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -743,6 +730,164 @@ namespace KomeTube.Kernel
             };
         }
 
+        /// <summary>
+        /// 將 get_live_chat 回應 JSON 解析為留言列表、continuation 與輪詢間隔。
+        /// 不經過 HttpClient，可供線上輪詢與離線回放共用。頂層額外欄位（如 file_time、status）會被忽略。
+        /// </summary>
+        /// <param name="json">get_live_chat 回應 JSON 字串</param>
+        /// <returns>解析結果。JSON 為空時 Comments 為 null。</returns>
+        private CommentsResult ParseGetLiveChatResponseJson(String json)
+        {
+            Dictionary<String, dynamic> jsonData = JsonConvert.DeserializeObject<Dictionary<String, dynamic>>(json);
+            if (jsonData == null)
+            {
+                return new CommentsResult
+                {
+                    Comments = null,
+                    Continuation = "",
+                    TimeoutMs = DefaultPollIntervalMs,
+                    ErrorType = GetCommentsErrorType.Transient,
+                    ErrorMessage = "回應 JSON 為空",
+                };
+            }
+
+            String nextContinuation = "";
+            int timeoutMs = DefaultPollIntervalMs;
+
+            dynamic continuationObj = JsonHelper.TryGetValueByXPath(
+                jsonData,
+                "continuationContents.liveChatContinuation.continuations.0",
+                null);
+            dynamic invalidationData = continuationObj != null
+                ? JsonHelper.TryGetValue(continuationObj, "invalidationContinuationData", null)
+                : null;
+            dynamic timedData = continuationObj != null
+                ? JsonHelper.TryGetValue(continuationObj, "timedContinuationData", null)
+                : null;
+
+            if (invalidationData != null)
+            {
+                nextContinuation = Convert.ToString(JsonHelper.TryGetValue(invalidationData, "continuation", ""));
+            }
+            if (String.IsNullOrEmpty(nextContinuation) && timedData != null)
+            {
+                nextContinuation = Convert.ToString(JsonHelper.TryGetValue(timedData, "continuation", ""));
+            }
+
+            if (timedData != null)
+            {
+                int parsedTimeoutMs;
+                object rawTimeoutMs = JsonHelper.TryGetValue(timedData, "timeoutMs", null);
+                if (rawTimeoutMs != null
+                    && Int32.TryParse(Convert.ToString(rawTimeoutMs), out parsedTimeoutMs)
+                    && parsedTimeoutMs > 0)
+                {
+                    timeoutMs = parsedTimeoutMs;
+                }
+            }
+
+            dynamic commentActions = JsonHelper.TryGetValueByXPath(
+                jsonData,
+                "continuationContents.liveChatContinuation.actions",
+                null);
+            List<CommentData> comments = ParseComment(commentActions) ?? new List<CommentData>();
+
+            return new CommentsResult
+            {
+                Comments = comments,
+                Continuation = nextContinuation,
+                TimeoutMs = timeoutMs,
+                ErrorType = GetCommentsErrorType.None,
+                ErrorMessage = null,
+            };
+        }
+
+        /// <summary>
+        /// 逐行讀取 jsonl 並將每行當作一次輪詢回應解析後送出。單行失敗會記錄並繼續。
+        /// </summary>
+        /// <param name="filePath">jsonl 檔案路徑</param>
+        /// <param name="cancellationToken">取消權杖</param>
+        private async Task ReplayCommentsFromJsonl(String filePath, CancellationToken cancellationToken)
+        {
+            RaiseStatusChanged(CommentLoaderStatus.Started);
+            RaiseStatusChanged(CommentLoaderStatus.GetComments);
+
+#if DEBUG
+            _suppressLiveChatJsonLog = true;
+#endif
+            try
+            {
+                if (String.IsNullOrEmpty(filePath) || !File.Exists(filePath))
+                {
+                    String errMsg = String.Format("找不到 jsonl 檔案: {0}", filePath);
+                    Debug.WriteLine(String.Format("[ReplayCommentsFromJsonl] {0}", errMsg));
+                    RaiseError(CommentLoaderErrorCode.GetCommentsError, errMsg);
+                    return;
+                }
+
+                using (StreamReader reader = new StreamReader(filePath, Encoding.UTF8))
+                {
+                    int lineNumber = 0;
+                    String line;
+                    while ((line = await reader.ReadLineAsync()) != null)
+                    {
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+
+                        lineNumber++;
+                        if (String.IsNullOrWhiteSpace(line))
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            CommentsResult parsed = ParseGetLiveChatResponseJson(line);
+                            if (parsed.Comments == null)
+                            {
+                                Debug.WriteLine(String.Format(
+                                    "[ReplayCommentsFromJsonl] 第 {0} 行 JSON 為空，已略過",
+                                    lineNumber));
+                            }
+                            else if (parsed.Comments.Count > 0)
+                            {
+                                RaiseCommentsReceive(parsed.Comments);
+                            }
+                        }
+                        catch (Exception e)
+                        {
+                            Debug.WriteLine(String.Format(
+                                "[ReplayCommentsFromJsonl] 第 {0} 行解析失敗，已略過. Exception:{1}",
+                                lineNumber,
+                                e.Message));
+                        }
+
+                        try
+                        {
+                            await Task.Delay(1, cancellationToken);
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Debug.WriteLine(String.Format("[ReplayCommentsFromJsonl] 無法讀取 jsonl. Exception:{0}", e.Message));
+                RaiseError(CommentLoaderErrorCode.GetCommentsError, e.Message);
+            }
+            finally
+            {
+#if DEBUG
+                _suppressLiveChatJsonLog = false;
+#endif
+            }
+        }
+
 #if DEBUG
         /// <summary>
         /// 將聊天室原始 JSON 以 JSONL 格式附加寫入 log，並加上 source 欄位。寫入失敗不影響後續解析。
@@ -751,7 +896,7 @@ namespace KomeTube.Kernel
         /// <param name="source">紀錄來源，initial 或 polling</param>
         private void WriteLiveChatJsonLog(String json, String source)
         {
-            if (!EnableLiveChatJsonLog)
+            if (!EnableLiveChatJsonLog || _suppressLiveChatJsonLog)
             {
                 return;
             }

@@ -219,6 +219,17 @@ namespace KomeTube.ViewModel
             }
         }
 
+        public const string CmdKey_ReplayJsonl = "CmdKey_ReplayJsonl";
+        private CommandBase _cmdReplayJsonl;
+
+        public CommandBase CmdReplayJsonl
+        {
+            get
+            {
+                return _cmdReplayJsonl ?? (_cmdReplayJsonl = new CommandBase(x => ExecuteCommand(CmdKey_ReplayJsonl)));
+            }
+        }
+
         public Func<String, MainWindowVM, bool> CommandAction;
 
         private void ExecuteCommand(String cmd)
@@ -254,6 +265,43 @@ namespace KomeTube.ViewModel
         public void Stop()
         {
             _cmtLoader.Stop();
+        }
+
+        /// <summary>
+        /// 開啟檔案對話框選擇 jsonl 後開始離線回放
+        /// </summary>
+        public void ReplayJsonl()
+        {
+            Microsoft.Win32.OpenFileDialog dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Filter = "JSONL |*.jsonl",
+                Title = "回放 jsonl",
+                DefaultExt = ".jsonl"
+            };
+
+            Nullable<bool> result = dlg.ShowDialog();
+            if (result != true)
+            {
+                return;
+            }
+
+            StartReplay(dlg.FileName);
+        }
+
+        /// <summary>
+        /// 以 jsonl 檔離線回放留言
+        /// </summary>
+        /// <param name="filePath">jsonl 檔案路徑</param>
+        public void StartReplay(string filePath)
+        {
+            lock (_lockCommentColleObj)
+            {
+                _commentColle.Clear();
+                _commentIdTable.Clear();
+            }
+            _authorTable.Clear();
+            this.ErrorText = null;
+            _cmtLoader.LoadCommentsFromJsonl(filePath);
         }
 
         /// <summary>

@@ -50,6 +50,10 @@ namespace KomeTube
             _mainVM.CommentColle.CollectionChanged += On_CommentColle_CollectionChanged;
 
             _svCommentDataGrid = GetDescendantByType(DG_Comments, typeof(ScrollViewer)) as ScrollViewer;
+
+#if DEBUG
+            BTN_ReplayJsonl.Visibility = Visibility.Visible;
+#endif
         }
 
         #endregion Constructor
@@ -175,6 +179,10 @@ namespace KomeTube
 
                 case MainWindowVM.CmdKey_ExportComment:
                     sender.ExportComment();
+                    break;
+
+                case MainWindowVM.CmdKey_ReplayJsonl:
+                    sender.ReplayJsonl();
                     break;
 
                 default:

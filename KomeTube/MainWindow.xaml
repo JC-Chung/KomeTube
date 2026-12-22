@@ -57,6 +57,16 @@
             </Button.Style>
         </Button>
 
+        <Button x:Name="BTN_ReplayJsonl"
+                Width="75"
+                Margin="340,36,0,0"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Command="{Binding CmdReplayJsonl}"
+                Content="回放"
+                IsEnabled="{Binding IsStopped}"
+                Visibility="Collapsed" />
+
         <StackPanel Margin="0,10,10,0"
                     HorizontalAlignment="Right"
                     VerticalAlignment="Top"
