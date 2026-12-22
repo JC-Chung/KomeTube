@@ -316,6 +316,24 @@ namespace KomeTube.ViewModel
         }
 
         /// <summary>
+        /// 取得付費金額(包含貨幣符號)，若非付費貼圖則回傳null
+        /// </summary>
+        public String PaidSticker
+        {
+            get
+            {
+                if (_data.addChatItemAction.item.IsPaidSticker)
+                {
+                    return _data.addChatItemAction.item.liveChatPaidStickerRenderer.purchaseAmountText.simpleText;
+                }
+                else
+                {
+                    return null;
+                }
+            }
+        }
+
+        /// <summary>
         /// 取得留言者頭像網址
         /// </summary>
         public String AuthorPhotoUrl
