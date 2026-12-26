@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Collections.ObjectModel;
@@ -48,6 +49,21 @@ namespace KomeTube.ViewModel
         private VotingCenterVM _votingCenterVM;
         private PuzzleCenterVM _puzzleCenterVM;
         private AssessmentCenterVM _assessmentCenterVM;
+
+        /// <summary>
+        /// 匯出檔名版本標記，發布新版時手動更新
+        /// </summary>
+        private const string ExportFileNameVersionTag = "1226";
+
+        /// <summary>
+        /// 用於從 VideoUrl 解析 video id 以組出匯出預設檔名，依序嘗試各種常見網址格式
+        /// </summary>
+        private static readonly Regex[] ExportVideoIdPatterns = new Regex[]
+        {
+            new Regex(@"[?&]v=(?<vid>[A-Za-z0-9_-]{11})", RegexOptions.Compiled),
+            new Regex(@"youtu\.be/(?<vid>[A-Za-z0-9_-]{11})", RegexOptions.Compiled),
+            new Regex(@"youtube\.com/live/(?<vid>[A-Za-z0-9_-]{11})", RegexOptions.Compiled),
+        };
 
         #endregion Private Member
 
@@ -328,7 +344,8 @@ namespace KomeTube.ViewModel
             {
                 Filter = "CSV |*.csv",
                 Title = "匯出留言",
-                DefaultExt = ".csv"
+                DefaultExt = ".csv",
+                FileName = BuildDefaultExportFileName() + ".csv"
             };
 
             Nullable<bool> result = dlg.ShowDialog();
@@ -459,6 +476,45 @@ namespace KomeTube.ViewModel
                 return true;
             }
             return false;
+        }
+
+        /// <summary>
+        /// 依目前影片網址解析出的 video id、留言數、留言人數與版本標記組出匯出檔案的預設檔名
+        /// </summary>
+        /// <returns>例如 "-VIDEO_ID-1234-56-1226"，解析不到 video id 時省略該段</returns>
+        private string BuildDefaultExportFileName()
+        {
+            string videoId = "";
+            if (!String.IsNullOrWhiteSpace(this.VideoUrl))
+            {
+                string trimmedUrl = this.VideoUrl.Trim();
+                foreach (Regex pattern in ExportVideoIdPatterns)
+                {
+                    Match match = pattern.Match(trimmedUrl);
+                    if (match.Success)
+                    {
+                        videoId = match.Groups["vid"].Value;
+                        break;
+                    }
+                }
+            }
+
+            StringBuilder sb = new StringBuilder();
+            if (!String.IsNullOrEmpty(videoId))
+            {
+                sb.Append("-").Append(videoId);
+            }
+            sb.Append("-").Append(this.TotalCommentCount);
+            sb.Append("-").Append(this.TotalAuthorCount);
+            sb.Append("-").Append(ExportFileNameVersionTag);
+
+            string fileName = sb.ToString();
+            foreach (char invalidChar in Path.GetInvalidFileNameChars())
+            {
+                fileName = fileName.Replace(invalidChar, '_');
+            }
+
+            return fileName;
         }
 
         #endregion Private Method
