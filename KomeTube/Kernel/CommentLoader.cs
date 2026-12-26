@@ -1643,7 +1643,8 @@ namespace KomeTube.Kernel
                 for (int i = 0; i < thumbsObj.Count; i++)
                 {
                     Thumbnails thumbs = new Thumbnails();
-                    thumbs.url = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
+                    string emojiThumbUrl = Convert.ToString(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.url"));
+                    thumbs.url = emojiThumbUrl.StartsWith("//") ? $"https:{emojiThumbUrl}" : emojiThumbUrl;
                     thumbs.width = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.width", 0));
                     thumbs.height = Convert.ToInt32(JsonHelper.TryGetValueByXPath(thumbsObj, $"{i.ToString()}.height", 0));
 
