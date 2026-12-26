@@ -32,6 +32,20 @@ namespace KomeTube.Kernel
         private const int MaxRetryDelayMs = 30000;
         private const int MaxConsecutiveFailures = 5;
 
+        /// <summary>
+        /// 支援解析video id的網址格式（依序嘗試）：
+        /// 1. https://www.youtube.com/watch?v=VIDEO_ID
+        /// 2. https://youtu.be/VIDEO_ID
+        /// 3. https://www.youtube.com/live/VIDEO_ID
+        /// 4. https://m.youtube.com/watch?v=VIDEO_ID
+        /// </summary>
+        private static readonly Regex[] VideoIdPatterns = new Regex[]
+        {
+            new Regex(@"[?&]v=(?<vid>[A-Za-z0-9_-]{11})", RegexOptions.Compiled),
+            new Regex(@"youtu\.be/(?<vid>[A-Za-z0-9_-]{11})", RegexOptions.Compiled),
+            new Regex(@"youtube\.com/live/(?<vid>[A-Za-z0-9_-]{11})", RegexOptions.Compiled),
+        };
+
         private enum GetCommentsErrorType
         {
             None,
@@ -243,21 +257,8 @@ namespace KomeTube.Kernel
         /// <returns>回傳聊天室位址，若失敗則發出CanNotGetLiveChatUrl Error事件，並回傳空字串</returns>
         private String GetLiveChatRoomUrl(String videoUrl)
         {
-            const String baseUrl = "www.youtube.com/watch?";
             String ret = "";
-            String urlParamStr = videoUrl.Substring(videoUrl.IndexOf(baseUrl) + baseUrl.Length);
-            String[] urlParamArr = urlParamStr.Split('&');
-            String vid = "";
-
-            //取得vid
-            foreach (String param in urlParamArr)
-            {
-                if (param.IndexOf("v=") == 0)
-                {
-                    vid = param.Substring(2);
-                    break;
-                }
-            }
+            String vid = ExtractVideoId(videoUrl);
 
             if (vid == "")
             {
@@ -271,6 +272,32 @@ namespace KomeTube.Kernel
             }
 
             return ret;
+        }
+
+        /// <summary>
+        /// 從常見的YouTube網址格式（watch?v=、youtu.be/、/live/，含m.youtube.com）解析出video id
+        /// </summary>
+        /// <param name="videoUrl">使用者輸入的影片位址</param>
+        /// <returns>解析成功回傳11碼video id，失敗回傳空字串</returns>
+        private String ExtractVideoId(String videoUrl)
+        {
+            if (String.IsNullOrWhiteSpace(videoUrl))
+            {
+                return "";
+            }
+
+            String trimmedUrl = videoUrl.Trim();
+
+            foreach (Regex pattern in VideoIdPatterns)
+            {
+                Match match = pattern.Match(trimmedUrl);
+                if (match.Success)
+                {
+                    return match.Groups["vid"].Value;
+                }
+            }
+
+            return "";
         }
 
         /// <summary>
