@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Text;
 using System.Windows.Controls;
@@ -74,10 +75,10 @@ namespace HtmlTextBlock
 		/// <param name="URI">The URI</param>
 		public void LoadImage(string URI)
 		{
-		    Uri uri = null;
+			Uri uri = null;
 
-		    if (!Uri.TryCreate(URI, UriKind.RelativeOrAbsolute, out uri))
-		        return;
+			if (!Uri.TryCreate(URI, UriKind.RelativeOrAbsolute, out uri))
+				return;
 
 			BitmapImage tmp;
 			if (!imageCache.TryGetValue(URI, out tmp))
@@ -87,13 +88,12 @@ namespace HtmlTextBlock
 					tmp = new BitmapImage();
 					tmp.BeginInit();
 					tmp.UriSource = uri;
-					tmp.CacheOption = BitmapCacheOption.OnLoad;
 					tmp.EndInit();
-					tmp.Freeze();
 					imageCache.TryAdd(URI, tmp);
 				}
-				catch
+				catch (Exception ex)
 				{
+					Debug.WriteLine(string.Format("[InlineImage] 圖片載入失敗 URI:{0} Error:{1}", URI, ex.Message));
 					return;
 				}
 			}
@@ -122,11 +122,10 @@ namespace HtmlTextBlock
 			if (image == null)
 				LoadImage();
 
+			if (image == null)
+				return new Run(imageSource);
 
 			InlineUIContainer imageContainer = new InlineUIContainer(image);
-
-			
-
 
 			if (isHyperlink)
 			{
