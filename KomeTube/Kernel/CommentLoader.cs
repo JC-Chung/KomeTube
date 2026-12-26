@@ -70,9 +70,9 @@ namespace KomeTube.Kernel
 
 #if DEBUG
         /// <summary>
-        /// Debug 用：是否將 get_live_chat 原始 JSON 回應寫入 logs。
+        /// Debug 用：是否將 get_live_chat 原始 JSON 回應寫入 logs。可由 UI 即時開關，預設關閉。
         /// </summary>
-        private static readonly bool EnableLiveChatJsonLog = true;
+        public bool IsJsonLogEnabled { get; set; }
         private static readonly Object _liveChatJsonLogLock = new object();
         private readonly String _liveChatJsonLogPath;
         /// <summary>
@@ -896,7 +896,7 @@ namespace KomeTube.Kernel
         /// <param name="source">紀錄來源，initial 或 polling</param>
         private void WriteLiveChatJsonLog(String json, String source)
         {
-            if (!EnableLiveChatJsonLog || _suppressLiveChatJsonLog)
+            if (!IsJsonLogEnabled || _suppressLiveChatJsonLog)
             {
                 return;
             }

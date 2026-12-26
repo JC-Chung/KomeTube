@@ -105,6 +105,21 @@ namespace KomeTube.ViewModel
             set { _isEnableStop = value; OnPropertyChanged(nameof(IsEnableStop)); }
         }
 
+#if DEBUG
+        /// <summary>
+        /// 取得或設定是否將 live chat 原始 JSON 寫入 logs（Debug 專用）
+        /// </summary>
+        public bool IsJsonLogEnabled
+        {
+            get { return _cmtLoader.IsJsonLogEnabled; }
+            set
+            {
+                _cmtLoader.IsJsonLogEnabled = value;
+                OnPropertyChanged(nameof(IsJsonLogEnabled));
+            }
+        }
+#endif
+
         /// <summary>
         /// 取得總留言數量
         /// </summary>

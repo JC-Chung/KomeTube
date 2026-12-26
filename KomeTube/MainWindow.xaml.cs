@@ -53,6 +53,7 @@ namespace KomeTube
 
 #if DEBUG
             BTN_ReplayJsonl.Visibility = Visibility.Visible;
+            CHK_JsonLog.Visibility = Visibility.Visible;
 #endif
         }
 
